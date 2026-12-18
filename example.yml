@@ -1,5 +1,10 @@
-binaryfile: "a.out" #file name
+binaryfile: "a.out" #file name of the binary to analyze
 arg_count: 2 #number of CLI arguments
-args_size: 256 #byte size
-max_offsets: -1 #max number of offsets to search, set this to avoid resource exhaustion, -1 == unlimited
-discovery: function #an array of offets, 'function' or 'basic_block' is available, if the word function is used, the tool will return inputs to reach each function,  if basic block is set, the tool will return input to reach all basic blocks, and an array of offsets will only look for those defined instruction locations
+args_size: 256 #byte size of each CLI argument (in bytes; converted to bits internally)
+max_offsets: -1 #cap on the number of target offsets to explore; -1 (or 0) == unlimited
+discovery: function #an array of offsets, 'function' or 'basic_block'. 'function' returns inputs to reach each function, 'basic_block' returns inputs to reach all basic blocks, and an array of offsets only looks for those defined instruction locations
+stdin_size: 256 #byte size of the symbolic stdin buffer
+load_libs: true #load shared libraries (e.g. libc) so paths that call library functions do not dead-end
+timeout: 300 #wall-clock timeout in seconds for the symbolic exploration
+max_steps: 100000 #maximum number of state steps for the symbolic exploration
+output_dir: null #directory to write seeds and manifest into (null == <binary_name>_corpus next to the binary)

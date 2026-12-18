@@ -40,8 +40,9 @@
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
 
-	// Use 'postCreateCommand' to run commands after the container is created.
-	// "postCreateCommand": "pip3 install --user -r requirements.txt",
+	// Install project dependencies (angr, PyYAML, tqdm) and the C toolchain
+	// (gcc) used to build the test fixture when the container is created.
+	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y gcc && pip3 install --user -r requirements.txt",
 
 	// Comment out to connect as root instead. More info: https://aka.ms/vscode-remote/containers/non-root.
 	"remoteUser": "vscode"
