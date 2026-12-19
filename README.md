@@ -34,6 +34,9 @@ python bincorp_generator.py --config <file> [options]
                      angr cannot auto-detect the architecture of raw/bare binaries;
                      pass this when auto-detection fails. If omitted, angr auto-detects.
 --num-finds N        Cap on how many found paths to extract seeds from (default: all found)
+--socket               Enable socket-based analysis (equivalent to `socket: true` in the config)
+--socket-mode MODE     Socket analysis mode: reachability | symbolic (default: reachability)
+--socket-read-size N   Size in bytes of the symbolic buffer per socket read (default: 1024)
 ```
 CLI flags override the corresponding config values when provided.
 
@@ -52,12 +55,110 @@ load_libs: true #load shared libraries (e.g. libc) so paths that call library fu
 timeout: 300 #wall-clock timeout in seconds for the symbolic exploration (default: 300)
 max_steps: 100000 #maximum number of state steps for the symbolic exploration (default: 100000)
 output_dir: null #directory to write seeds and manifest into (null == <binary_name>_corpus next to the binary)
+socket: true #enable socket-based analysis (a boolean, or a mapping — see Socket Analysis below)
 ```
 
 The config is validated before any analysis starts. Missing/invalid required keys produce clear error messages and exit code `2` (runtime errors use exit code `1`). Unknown keys produce a warning and are ignored, so the tool stays forward-compatible with future config keys.
 
 ## Symbolic Stdin
 The entry state is created with a symbolic stdin buffer of `stdin_size` bytes, so programs that call `read(0, ...)` receive real symbolic input. The bytes the program actually consumed from stdin are recovered from each found state and appended to the seed after the resolved argv bytes (see [Output Format](#output-format)).
+
+## Socket Analysis
+When enabled, socket-based analysis models the program's socket I/O and answers the question *"which functions can the socket reach, and what concrete socket input reaches them?"* Given a binary with a socket (e.g. a TCP/HTTP server), the tool finds the functions that perform a socket read (the **socket entry functions**), computes the set of functions reachable from them over the call graph, and — in symbolic mode — produces concrete socket-byte seeds that drive the program into each reachable function.
+
+Enable it with the `socket` config key (a boolean "socket flag" or a full mapping) or the `--socket` CLI flag. See [Config File](#config-file) and [CLI Flags](#cli-flags).
+
+### Configuration
+The `socket` key accepts either a boolean or a mapping:
+```
+socket: true
+```
+or the full mapping form (every sub-key is optional; defaults shown):
+```
+socket:
+  enabled: true          # enable/disable socket mode (default: true when the key is a mapping)
+  type: tcp              # tcp | udp | unix (default: tcp; informational + report only)
+  port: 0                # port the server listens on (default: 0; informational only, angr never binds a real port)
+  read_size: 1024        # bytes of symbolic data per socket read (default: 1024)
+  max_reads: 8           # reads modeled symbolically; later reads return concrete zeros (default: 8)
+  mode: reachability     # reachability | symbolic (default: reachability)
+  read_syms: [recv, recvfrom, recvmsg]  # symbols treated as "socket read" call sites (default: [recv, recvfrom, recvmsg])
+```
+Validation rules: `socket` must be a boolean or a mapping. `enabled` is a boolean; `type` is one of `tcp`/`udp`/`unix`; `port` is an integer in 0–65535; `read_size` is an integer > 0; `max_reads` is an integer >= 1; `mode` is `reachability` or `symbolic`; `read_syms` is a non-empty list of non-empty strings. Unknown sub-keys produce a warning and are ignored (consistent with top-level unknown keys). `type` and `port` are informational only — they are echoed into the report but angr never binds a real port.
+
+### CLI Flags
+```
+--socket               Enable socket-based analysis (equivalent to `socket: true` in the config)
+--socket-mode MODE     Socket analysis mode: reachability | symbolic (default: reachability)
+--socket-read-size N   Size in bytes of the symbolic buffer per socket read (default: 1024)
+```
+Precedence follows the usual **CLI > config > default** rule: `--socket` forces socket mode on with fully-defaulted settings (any `socket` mapping in the config is ignored), and `--socket-mode` / `--socket-read-size` then override the corresponding fields when provided.
+
+### Modes
+- **`reachability` (default)** — static call-graph analysis only, no symbolic execution. Finds the socket entry functions (main-binary functions that call a configured `read_syms` symbol), computes the forward-reachable set over the CFG call graph, and writes `socket_report.json` plus a console report. Fast and deterministic; it over-approximates (a reachable function may not actually be reachable at runtime) and produces no concrete inputs.
+- **`symbolic`** — angr exploration with hooked symbolic socket reads. The tool installs explicit SimProcedure hooks on the read symbols (default `recv`/`recvfrom`/`recvmsg`) plus `accept`/`send`/`sendto`, so each socket read yields a fresh symbolic buffer of up to `read_size` bytes. It explores to the socket-reachable functions and writes a concrete socket-byte seed per reached function. Bounded by the existing `timeout`/`max_steps` guards plus `max_reads` (reads beyond the cap return concrete zeros) and `max_offsets` (target capping).
+
+### Output
+In both modes the tool writes **`socket_report.json`** into the output directory (addresses and coverage numbers below are illustrative):
+```
+{
+  "binary": "socket_server",
+  "socket": { "enabled": true, "type": "tcp", "port": 8080, "mode": "reachability",
+              "read_size": 1024, "max_reads": 8, "read_syms": ["recv", "recvfrom", "recvmsg"] },
+  "socket_entry_functions": [
+    { "name": "main", "addr": "0x401159", "read_call_sites": ["0x4011a0"] }
+  ],
+  "reachable_functions": [
+    { "name": "main", "addr": "0x401159" },
+    { "name": "handle_alpha", "addr": "0x401186" }
+  ],
+  "not_reachable_functions": [ { "name": "not_reachable", "addr": "0x4011b0" } ],
+  "coverage": { "total_functions": 5, "socket_reachable": 4, "not_reachable": 1 }
+}
+```
+In `symbolic` mode the report additionally carries a `seeds` section:
+```
+"seeds": [
+  { "function": "handle_alpha", "addr": "0x401186", "socket_bytes": "61000000", "path_length": 42,
+    "file": "socket_seed_0000.bin" }
+]
+```
+A console **`=== Socket Reachability Report ===`** block is printed in the style of the coverage report: entry functions with their read call sites, per-function `REACHED`/`UNREACHABLE` lines, totals, and the report path. In `symbolic` mode each reachable-function line is annotated with the seed file(s) that reached it (or "no seed" when none was found within the budget), and the seed count and manifest path are reported.
+
+In `symbolic` mode the tool also writes:
+- **`socket_seed_NNNN.bin`** — one raw file per deduplicated found path, containing the concrete socket stream (the per-state socket reads concatenated in program order). A function may have more than one seed (one per distinct path that reached it); paths that reach no target are not included. Feed these to a network-aware fuzzer (e.g. boofuzz/AFLNet) or replay them over the socket.
+- **`manifest.json`** — gains a **`socket_seeds`** section alongside the existing `binary`/`seed_layout`/`seeds` contract, mapping each `socket_seed_NNNN.bin` to its `function`, `target`, `socket_bytes` (hex), and `path_length`.
+
+In `reachability` mode no seed files or manifest are written (the pass is static-only).
+
+### Worked Example
+A single-connection TCP server that accepts one connection, performs a single `recv`, and dispatches on the first received byte to `handle_alpha`/`handle_beta`/`handle_gamma` (with a fourth function, `not_reachable`, that is never called from any socket path):
+```
+binaryfile: "socket_server"
+arg_count: 0
+args_size: 4
+max_offsets: -1
+discovery: function
+load_libs: false
+timeout: 120
+max_steps: 20000
+socket:
+  enabled: true
+  mode: symbolic
+  read_size: 16
+```
+Run with `python bincorp_generator.py --config cfg.yml --output-dir out`. The tool writes:
+- `out/socket_report.json` — lists `main` as the socket entry function (its `recv` call site), `handle_alpha`/`handle_beta`/`handle_gamma` as reachable, and `not_reachable` as not reachable; the `seeds` section maps each handler to its seed file.
+- `out/socket_seed_0000.bin`, `socket_seed_0001.bin`, `socket_seed_0002.bin` — one concrete socket input per dispatch handler (first byte `0x61`/`0x62`/`0x63`).
+- `out/manifest.json` — a `socket_seeds` section referencing the three seed files.
+
+### Limitations
+- **Main-thread only:** angr explores the main thread only; functions spawned via `pthread_create` are not entered symbolically. The reachability set is a *static* superset, so thread-entry functions still appear in the report when called from socket-entry code; only their *symbolic* coverage is unavailable.
+- **`read()` ambiguity:** `read(fd, ...)` cannot be statically distinguished as socket vs stdin, so the default `read_syms` is the recv-family only (`recv`/`recvfrom`/`recvmsg`). Add `read` to `read_syms` explicitly if the binary reads socket data via `read`.
+- **Direct `syscall` without PLT stubs:** entry detection relies on symbol/PLT resolution; binaries that issue raw `syscall` instructions without PLT stubs are not detected.
+- **No TLS/epoll in v1:** encrypted (TLS) protocols and `epoll`-based servers are not modeled; analyze plaintext traffic and avoid `select`/`poll`/`epoll_wait`.
+- **Symbolic mode is bounded:** it is bounded by the existing `timeout`/`max_steps` guards plus `max_reads` (reads beyond the cap return concrete zeros) and `max_offsets` (target capping); large servers may not be fully covered within a budget.
+- **Blocking `recv` returns immediately:** the symbolic `recv` hook returns immediately with a fresh buffer, so servers that block on `recv` before any input do not hang the exploration.
 
 ## Output Format
 For every reached target the tool writes a **raw binary seed file** (`seed_NNNN.bin`) into the output directory. The seed layout is:
@@ -105,4 +206,4 @@ Supported architectures: MIPS, ARM, x86, x86-64. angr auto-detects the architect
 ```
 python -m pytest tests/ -q
 ```
-The test suite builds a tiny C fixture (`tests/fixtures/branch_prog.c`) with `gcc` and runs the tool end-to-end. Tests that require `gcc` or `angr` are skipped automatically when those are unavailable; `tests/test_config.py` is pure Python and always runs.
+The test suite builds tiny C fixtures (`tests/fixtures/branch_prog.c` for the standard pipeline and `tests/fixtures/socket_server.c` for socket mode) with `gcc` and runs the tool end-to-end. Tests that require `gcc` or `angr` are skipped automatically when those are unavailable; `tests/test_config.py` and `tests/test_socket_config.py` are pure Python and always run.

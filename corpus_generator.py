@@ -12,6 +12,15 @@ import angr
 import claripy
 from angr.exploration_techniques import ExplorationTechnique
 
+from socket_analysis import (
+    SocketConfig,
+    find_socket_entry_functions,
+    find_socket_reachable_functions,
+    install_socket_hooks,
+    register_shared_cfg,
+    write_socket_report,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -145,7 +154,8 @@ class CorpusGenerator():
                  timeout: int = 300, max_steps: int = 100000,
                  output_dir: Optional[str] = None,
                  arch: Optional[str] = None,
-                 num_finds: Optional[int] = None) -> None:
+                 num_finds: Optional[int] = None,
+                 socket_config: Optional[SocketConfig] = None) -> None:
         self.filename = file
         self.argument_details = arguments
         self.max_offsets = max_offsets
@@ -155,6 +165,10 @@ class CorpusGenerator():
         self.output_dir = output_dir
         self.arch = arch
         self.num_finds = num_finds
+        # Socket mode configuration. None means socket mode is off and the
+        # pipeline is untouched; a SocketConfig enables socket analysis
+        # (see generate_corpus).
+        self.socket_config = socket_config
 
         # Instance state (previously class-level, which was shared across instances)
         self.arg_corpus: set = set()
@@ -171,9 +185,20 @@ class CorpusGenerator():
             project_kwargs["arch"] = self.arch
         self.project = angr.Project(self.filename, **project_kwargs)
 
+        # When socket mode is enabled, install explicit socket hooks right
+        # after the project load so symbolic exploration models socket I/O
+        # deterministically (independent of angr's default socket
+        # simprocedures). The non-socket path is left completely untouched.
+        self.socket_hooked_addrs: dict[str, int] = {}
+        if self.socket_config is not None and self.socket_config.enabled:
+            self.socket_hooked_addrs = install_socket_hooks(self.project, self.socket_config)
+
         # Compute the CFG once and reuse it
         self.cfg = self.project.analyses.CFGFast()
         self.cfg.normalize()
+        # Share this CFG with the socket reachability analysis so it does not
+        # rebuild a second CFG for the same project.
+        register_shared_cfg(self.project, self.cfg)
 
         if discovery == "basic_block":
             self.offsets = find_basic_block_offsets(self.project, self.cfg)
@@ -326,10 +351,249 @@ class CorpusGenerator():
         except Exception:
             pass
 
+    def _run_socket_reachability(self):
+        '''
+        Socket mode, `mode: reachability`: static call-graph analysis only.
+        Finds the socket entry functions (main-binary functions that call a
+        configured read symbol), computes the forward-reachable set, writes
+        `socket_report.json` into the output dir, and prints the console
+        report. No symbolic exploration is performed.
+        '''
+        output_dir = self._resolve_output_dir()
+        os.makedirs(output_dir, exist_ok=True)
+
+        entries = find_socket_entry_functions(self.project, self.socket_config)
+        reachable, not_reachable = find_socket_reachable_functions(
+            self.project, entries, self.socket_config)
+
+        report_path = os.path.join(output_dir, "socket_report.json")
+        write_socket_report(
+            report_path, self.filename, self.socket_config,
+            entries, reachable, not_reachable)
+
+        self._report_socket_reachability(entries, reachable, not_reachable,
+                                         output_dir, report_path)
+
+    def _report_socket_reachability(self, entries, reachable, not_reachable,
+                                    output_dir, report_path,
+                                    seeds=None, manifest_path=None):
+        '''
+        Prints the `=== Socket Reachability Report ===` console block, in the
+        style of `_report_coverage()`. When `seeds` is provided (symbolic
+        mode), each reachable-function line is annotated with the seed file(s)
+        that reached it (or "no seed" when none was found within the budget),
+        and the seed count and manifest path are reported.
+        '''
+        logger.info("=== Socket Reachability Report ===")
+        logger.info("Socket entry functions : %d", len(entries))
+        for entry in entries:
+            sites = ", ".join(entry.read_call_sites)
+            logger.info("  [ENTRY] %s @ %s (read call sites: %s)",
+                        entry.name, entry.addr, sites)
+        logger.info("Functions reachable    : %d", len(reachable))
+        logger.info("Functions not reachable: %d", len(not_reachable))
+        # Map target addr -> seed file name(s) for the per-function seed lines
+        seed_files_by_addr: dict[int, list[str]] = {}
+        if seeds is not None:
+            for seed in seeds:
+                seed_files_by_addr.setdefault(seed["target"], []).append(seed["file"])
+        for ref in reachable:
+            if seeds is None:
+                logger.info("  [REACHED] %s @ %s", ref.name, ref.addr)
+                continue
+            files = seed_files_by_addr.get(int(ref.addr, 16))
+            if files:
+                logger.info("  [REACHED] %s @ %s (seed: %s)",
+                            ref.name, ref.addr, ", ".join(files))
+            else:
+                logger.info("  [REACHED] %s @ %s (no seed)", ref.name, ref.addr)
+        for ref in not_reachable:
+            logger.info("  [UNREACHABLE] %s @ %s", ref.name, ref.addr)
+        logger.info("Total functions        : %d",
+                    len(reachable) + len(not_reachable))
+        if seeds is not None:
+            logger.info("Socket seeds written   : %d", len(seeds))
+        logger.info("Report                : %s", report_path)
+        if manifest_path is not None:
+            logger.info("Manifest            : %s", manifest_path)
+        logger.info("Output directory      : %s", output_dir)
+        logger.info("===================================")
+
+    def _explore_socket_bin(self, targets: list[int]):
+        '''
+        Socket symbolic exploration: a fresh entry state (the socket input is
+        the hooked symbolic `recv`, so no argv/stdin seeding is needed), the
+        existing StepLimiter/Timer resource guards, and a single
+        `simgr.explore(find=targets, num_find=len(targets))`.
+        '''
+        logger.info("Starting Socket (Symbolic) Binary Analysis... Go grab a coffee because this may take a while...")
+
+        if not targets:
+            logger.info("No socket targets to explore.")
+            state = self.project.factory.entry_state()
+            return self.project.factory.simulation_manager(state)
+
+        # A fresh entry state; socket reads are modeled by the hooks installed
+        # in __init__, so the exploration's input is the socket stream.
+        state = self.project.factory.entry_state()
+        simgr = self.project.factory.simulation_manager(state)
+
+        # Resource guards (same as the non-socket path)
+        if self.max_steps and self.max_steps > 0:
+            simgr.use_technique(StepLimiter(self.max_steps))
+        if self.timeout and self.timeout > 0:
+            simgr.use_technique(Timer(self.timeout))
+
+        # A single exploration covering every socket-reachable target
+        simgr.explore(find=targets, num_find=len(targets))
+
+        logger.info("Socket Binary Analysis Complete!")
+        return simgr
+
+    def _extract_socket_seeds(self, simgr, addr_to_name: dict[int, str]):
+        '''
+        Iterates over every found path and returns a deduplicated list of
+        socket seeds. The seed for a state is the raw socket stream: the
+        per-state `socket_reads` buffers concatenated in program order. Each
+        seed records the target function, the concrete socket bytes, and the
+        path length; the output file name is added by `_write_socket_seeds`.
+        '''
+        seeds = []
+        seen = set()
+        found_states = simgr.stashes.get('found', [])
+        if self.num_finds is not None and self.num_finds >= 0:
+            found_states = found_states[: self.num_finds]
+        for state in found_states:
+            reads = getattr(state, "socket_reads", [])
+            socket_bytes = b"".join(
+                state.solver.eval(bv, cast_to=bytes) for bv in reads)
+            key = (state.addr, socket_bytes)
+            if key in seen:
+                continue
+            seen.add(key)
+            seeds.append({
+                "function": addr_to_name.get(state.addr, hex(state.addr)),
+                "target": state.addr,
+                "socket_bytes": socket_bytes,
+                "path_length": state.history.block_count,
+            })
+        return seeds
+
+    def _write_socket_seeds(self, seeds):
+        '''
+        Writes `socket_seed_NNNN.bin` raw files (the socket stream for each
+        seed) and a `manifest.json` with a `socket_seeds` section into the
+        output dir. The existing manifest contract (`binary`, `seed_layout`,
+        `seeds`) is preserved; the manifest is written even when no seeds are
+        found. Returns `(output_dir, manifest_path)`.
+        '''
+        output_dir = self._resolve_output_dir()
+        os.makedirs(output_dir, exist_ok=True)
+
+        manifest = {
+            "binary": self.filename,
+            "seed_layout": "raw socket stream: concatenated socket reads in program order",
+            "seeds": [],
+            "socket_seeds": [],
+        }
+        for i, seed in enumerate(seeds):
+            seed_name = f"socket_seed_{i:04d}.bin"
+            with open(os.path.join(output_dir, seed_name), "wb") as f:
+                f.write(seed["socket_bytes"])
+            seed["file"] = seed_name
+            manifest["socket_seeds"].append({
+                "file": seed_name,
+                "function": seed["function"],
+                "target": hex(seed["target"]),
+                "socket_bytes": seed["socket_bytes"].hex(),
+                "path_length": seed["path_length"],
+            })
+
+        manifest_path = os.path.join(output_dir, "manifest.json")
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        return output_dir, manifest_path
+
+    def _run_socket_symbolic(self):
+        '''
+        Socket mode, `mode: symbolic`: explore with the hooked symbolic socket
+        reads and produce concrete socket-stream seeds.
+
+        Targets are the socket-reachable functions (capped by `max_offsets`,
+        same semantics as `_select_targets`: -1 or 0 means unlimited), minus
+        the socket entry functions themselves. The entry functions are the
+        functions that perform the socket read; they sit on the program's main
+        path and are reached before any socket input is consumed, so using
+        them as `find` targets would stash the state at their entry (yielding
+        an empty seed) and terminate the path before it can reach the
+        functions called from them. The entry functions are still reported in
+        `socket_report.json` and the console report.
+
+        For each found state the per-state `socket_reads` are evaluated to
+        concrete bytes (the raw socket stream). The seeds are written as
+        `socket_seed_NNNN.bin` plus a `manifest.json` `socket_seeds` section,
+        and `socket_report.json` carries the per-function `seeds` section.
+        '''
+        output_dir = self._resolve_output_dir()
+        os.makedirs(output_dir, exist_ok=True)
+
+        entries = find_socket_entry_functions(self.project, self.socket_config)
+        reachable, not_reachable = find_socket_reachable_functions(
+            self.project, entries, self.socket_config)
+
+        # Targets = socket-reachable functions minus the socket entry
+        # functions (see docstring), capped by max_offsets (same semantics as
+        # _select_targets: -1 or 0 means unlimited).
+        entry_addrs = {int(e.addr, 16) for e in entries}
+        candidate_refs = [ref for ref in reachable if int(ref.addr, 16) not in entry_addrs]
+        if self.max_offsets is not None and self.max_offsets > 0:
+            target_refs = candidate_refs[: self.max_offsets]
+        else:
+            target_refs = list(candidate_refs)
+        targets = [int(ref.addr, 16) for ref in target_refs]
+        addr_to_name = {int(ref.addr, 16): ref.name for ref in target_refs}
+
+        simgr = self._explore_socket_bin(targets)
+        seeds = self._extract_socket_seeds(simgr, addr_to_name)
+        self._release_simgr(simgr)
+
+        output_dir, manifest_path = self._write_socket_seeds(seeds)
+
+        report_seeds = [
+            {
+                "function": seed["function"],
+                "addr": hex(seed["target"]),
+                "socket_bytes": seed["socket_bytes"].hex(),
+                "path_length": seed["path_length"],
+                "file": seed["file"],
+            }
+            for seed in seeds
+        ]
+        report_path = os.path.join(output_dir, "socket_report.json")
+        write_socket_report(
+            report_path, self.filename, self.socket_config,
+            entries, reachable, not_reachable, seeds=report_seeds)
+
+        self._report_socket_reachability(
+            entries, reachable, not_reachable, output_dir, report_path,
+            seeds=seeds, manifest_path=manifest_path)
+
+        logger.info("Corpus Generation Complete!")
+
     def generate_corpus(self):
         '''
         Generates a corpus based on the supplied binary executable and arguments assigned
         '''
+        # Socket mode: reachability is a static-only pass that skips symbolic
+        # exploration entirely; symbolic mode explores with the hooked
+        # symbolic socket reads and writes socket-stream seeds.
+        if self.socket_config is not None:
+            if self.socket_config.mode == "reachability":
+                self._run_socket_reachability()
+                return
+            self._run_socket_symbolic()
+            return
+
         self.arg_list = [self.filename]
         for arg in self.argument_details:
             self.arg_list.append(arg.get_arg())

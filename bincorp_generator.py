@@ -6,10 +6,13 @@ import argparse
 import logging
 import os
 import sys
+import warnings as _warnings
+from typing import Optional
 
 import yaml
 
 from corpus_generator import ArgumentDetails, CorpusGenerator
+from socket_analysis import SocketConfig
 
 # Process exit codes
 EXIT_OK = 0
@@ -19,7 +22,7 @@ EXIT_CONFIG_ERROR = 2
 # Config keys that must be present in the config file
 _REQUIRED_KEYS = ("binaryfile", "arg_count", "args_size", "max_offsets", "discovery")
 # Every key the tool currently understands (required + optional)
-_KNOWN_KEYS = _REQUIRED_KEYS + ("stdin_size", "load_libs", "timeout", "max_steps", "output_dir")
+_KNOWN_KEYS = _REQUIRED_KEYS + ("stdin_size", "load_libs", "timeout", "max_steps", "output_dir", "socket")
 
 
 def get_args():
@@ -54,6 +57,16 @@ def get_args():
     parser.add_argument(
         '--num-finds', required=False, type=int, default=None,
         help='Cap on how many found paths to extract seeds from (default: all found paths)')
+    parser.add_argument(
+        '--socket', required=False, action='store_true',
+        help='Enable socket-based analysis (equivalent to `socket: true` in the config)')
+    parser.add_argument(
+        '--socket-mode', required=False, type=str, default=None,
+        choices=('reachability', 'symbolic'),
+        help='Socket analysis mode (default: reachability)')
+    parser.add_argument(
+        '--socket-read-size', required=False, type=int, default=None,
+        help='Size in bytes of the symbolic buffer per socket read (default: 1024)')
 
     args: argparse.Namespace = parser.parse_args()
     return args
@@ -180,7 +193,53 @@ def validate_config(config: dict) -> tuple[list[str], list[str]]:
         if value is not None and not isinstance(value, str):
             errors.append("'output_dir' must be a string or null")
 
+    if "socket" in config:
+        socket_value = config["socket"]
+        if socket_value is not None and not isinstance(socket_value, (bool, dict)):
+            errors.append("'socket' must be a boolean or a mapping")
+        else:
+            with _warnings.catch_warnings(record=True) as caught_warnings:
+                _warnings.simplefilter("always")
+                try:
+                    SocketConfig.from_config_dict(socket_value)
+                except ValueError as e:
+                    errors.append(str(e))
+            for caught in caught_warnings:
+                warnings.append(str(caught.message))
+
     return errors, warnings
+
+
+def _resolve_socket_config(args: argparse.Namespace, config: dict):
+    '''
+    Resolves the effective socket config using CLI > config > default
+    precedence:
+      - `--socket` forces socket mode on with fully-defaulted settings
+      - otherwise the config `socket` value (bool or mapping) is normalized
+      - `--socket-mode` / `--socket-read-size` override the corresponding
+        fields when provided
+
+    Returns a `SocketConfig`, or `None` when socket mode is disabled.
+    '''
+    socket_config: Optional[SocketConfig] = None
+    if args.socket:
+        socket_config = SocketConfig()
+    else:
+        socket_value = config.get("socket")
+        if socket_value is not None:
+            # Warnings were already surfaced by validate_config; don't repeat them
+            with _warnings.catch_warnings():
+                _warnings.simplefilter("ignore")
+                socket_config = SocketConfig.from_config_dict(socket_value)
+
+    if socket_config is None or not socket_config.enabled:
+        return None
+
+    if args.socket_mode is not None:
+        socket_config.mode = args.socket_mode
+    if args.socket_read_size is not None:
+        socket_config.read_size = args.socket_read_size
+    return socket_config
 
 
 def _print_logo():
@@ -245,6 +304,7 @@ def _run(args: argparse.Namespace) -> int:
     timeout = _opt(args.timeout, "timeout", 300)
     max_steps = _opt(args.max_steps, "max_steps", 100000)
     output_dir = _opt(args.output_dir, "output_dir", None)
+    socket_config = _resolve_socket_config(args, config)
 
     logger.info("Config Loaded!")
 
@@ -253,7 +313,8 @@ def _run(args: argparse.Namespace) -> int:
             filename, args_list, max_offsets, discovery,
             stdin_size=stdin_size, load_libs=load_libs,
             timeout=timeout, max_steps=max_steps, output_dir=output_dir,
-            arch=args.arch, num_finds=args.num_finds)
+            arch=args.arch, num_finds=args.num_finds,
+            socket_config=socket_config)
         generator.generate_corpus()
     except Exception as e:
         if args.verbose:

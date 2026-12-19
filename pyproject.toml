@@ -35,7 +35,7 @@ dev = [
 bincorp-generator = "bincorp_generator:main"
 
 [tool.setuptools]
-py-modules = ["bincorp_generator", "corpus_generator"]
+py-modules = ["bincorp_generator", "corpus_generator", "socket_analysis"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

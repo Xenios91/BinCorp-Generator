@@ -8,3 +8,13 @@ load_libs: true #load shared libraries (e.g. libc) so paths that call library fu
 timeout: 300 #wall-clock timeout in seconds for the symbolic exploration
 max_steps: 100000 #maximum number of state steps for the symbolic exploration
 output_dir: null #directory to write seeds and manifest into (null == <binary_name>_corpus next to the binary)
+# Enable socket-based analysis. Accepts a boolean (the "socket flag") or a mapping:
+# socket: true
+# socket:
+#   enabled: true          # enable/disable socket mode (default: true when the key is a mapping)
+#   type: tcp              # tcp | udp | unix (default: tcp; informational + report only)
+#   port: 8080             # port the server listens on (default: 0; informational only, angr never binds a real port)
+#   read_size: 1024        # bytes of symbolic data per socket read (default: 1024)
+#   max_reads: 8           # reads modeled symbolically; later reads return concrete zeros (default: 8)
+#   mode: reachability     # reachability | symbolic (default: reachability)
+#   read_syms: [recv, recvfrom, recvmsg]  # symbols treated as "socket read" call sites (default: [recv, recvfrom, recvmsg])
