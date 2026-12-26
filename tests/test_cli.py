@@ -25,6 +25,9 @@ sys.path.insert(0, str(REPO_ROOT))
 
 
 def _angr_available() -> bool:
+    '''
+    True when angr can be imported; the module is skipped when it cannot.
+    '''
     try:
         import angr  # noqa: F401
         return True
@@ -32,12 +35,13 @@ def _angr_available() -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(
-    not _angr_available(), reason="angr is not available")
+if not _angr_available():
+    pytest.skip("angr is not available", allow_module_level=True)
 
 import bincorp_generator  # noqa: E402
 from bincorp_generator import (  # noqa: E402
     EXIT_CONFIG_ERROR,
+    EXIT_NO_PATH,
     EXIT_OK,
     EXIT_RUNTIME_ERROR,
     _is_int,
@@ -49,7 +53,7 @@ from bincorp_generator import (  # noqa: E402
     setup_logging,
     start,
 )
-from corpus_generator import ArgumentDetails  # noqa: E402
+from corpus_generator import ArgumentDetails, PathResult  # noqa: E402
 from socket_analysis import SocketConfig  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -64,11 +68,18 @@ class _FakeCorpusGenerator:
 
     last_instance = None
     raise_on_generate = False
+    return_result = None
 
     def __init__(self, file, arguments, max_offsets, discovery,
                  stdin_size=256, load_libs=True, timeout=300, max_steps=100000,
                  output_dir=None, arch=None, num_finds=None,
-                 socket_config=None):
+                 socket_config=None, sharedlib_config=None,
+                 path_config=None, show_progress=True):
+        '''
+        Records every constructor argument (mirroring the real
+        `CorpusGenerator` signature) and registers this instance as
+        `last_instance` so tests can assert on the CLI wiring.
+        '''
         self.file = file
         self.arguments = arguments
         self.max_offsets = max_offsets
@@ -81,13 +92,23 @@ class _FakeCorpusGenerator:
         self.arch = arch
         self.num_finds = num_finds
         self.socket_config = socket_config
+        self.sharedlib_config = sharedlib_config
+        self.path_config = path_config
+        self.show_progress = show_progress
         self.generated = False
         _FakeCorpusGenerator.last_instance = self
 
     def generate_corpus(self):
+        '''
+        Returns `return_result` when set (so tests can exercise the
+        PathResult exit-code path), raises `RuntimeError` when
+        `raise_on_generate` is set (CLI error path), otherwise marks the
+        instance as generated and returns `None`.
+        '''
         if _FakeCorpusGenerator.raise_on_generate:
             raise RuntimeError("boom")
         self.generated = True
+        return _FakeCorpusGenerator.return_result
 
 
 @pytest.fixture(autouse=True)
@@ -98,6 +119,7 @@ def _patch_generator(monkeypatch):
     '''
     _FakeCorpusGenerator.last_instance = None
     _FakeCorpusGenerator.raise_on_generate = False
+    _FakeCorpusGenerator.return_result = None
     monkeypatch.setattr(bincorp_generator, "CorpusGenerator", _FakeCorpusGenerator)
     yield
 
@@ -114,12 +136,14 @@ def _restore_logging():
     saved_tool = logging.getLogger("bincorp_generator").level
     saved_angr = logging.getLogger("angr").level
     saved_cle = logging.getLogger("cle").level
+    saved_claripy = logging.getLogger("claripy").level
     yield
     root.handlers = saved_handlers
     root.level = saved_level
     logging.getLogger("bincorp_generator").setLevel(saved_tool)
     logging.getLogger("angr").setLevel(saved_angr)
     logging.getLogger("cle").setLevel(saved_cle)
+    logging.getLogger("claripy").setLevel(saved_claripy)
 
 
 def _args(**overrides) -> SimpleNamespace:
@@ -139,18 +163,34 @@ def _args(**overrides) -> SimpleNamespace:
         socket=False,
         socket_mode=None,
         socket_read_size=None,
+        sharedlib=False,
+        sharedlib_mode=None,
+        sharedlib_arg_size=None,
+        sharedlib_arg_count=None,
+        sharedlib_max_depth=None,
+        start_addr=None,
+        end_addr=None,
+        with_args=False,
+        no_progress=False,
     )
     base.update(overrides)
     return SimpleNamespace(**base)
 
 
 def _write_config(tmp_path: Path, config: dict) -> str:
+    '''
+    Dumps `config` as YAML to `config.yml` in the temp directory and
+    returns the file path.
+    '''
     path = tmp_path / "config.yml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
     return str(path)
 
 
 def _valid_config(binary: Path) -> dict:
+    '''
+    Returns a fully valid config mapping for the given fixture binary.
+    '''
     return {
         "binaryfile": str(binary),
         "arg_count": 1,
@@ -170,6 +210,7 @@ def _valid_config(binary: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 def test_get_args_defaults(monkeypatch):
+    '''get_args() returns the expected defaults when only --config is given.'''
     monkeypatch.setattr(sys, "argv", ["bincorp-generator", "--config", "cfg.yml"])
     args = get_args()
     assert args.config == "cfg.yml"
@@ -183,14 +224,21 @@ def test_get_args_defaults(monkeypatch):
     assert args.socket is False
     assert args.socket_mode is None
     assert args.socket_read_size is None
+    assert args.sharedlib is False
+    assert args.start_addr is None
+    assert args.end_addr is None
+    assert args.with_args is False
 
 
 def test_get_args_all_flags(monkeypatch):
+    '''All CLI flags are parsed into the args namespace.'''
     monkeypatch.setattr(sys, "argv", [
         "bincorp-generator", "--config", "cfg.yml", "--verbose",
         "--output-dir", "/out", "--timeout", "60", "--max-steps", "1000",
         "--stdin-size", "32", "--arch", "x86_64", "--num-finds", "5",
         "--socket", "--socket-mode", "symbolic", "--socket-read-size", "64",
+        "--start-addr", "0x401000", "--end-addr", "0x401100", "--with-args",
+        "--no-progress",
     ])
     args = get_args()
     assert args.verbose is True
@@ -203,15 +251,30 @@ def test_get_args_all_flags(monkeypatch):
     assert args.socket is True
     assert args.socket_mode == "symbolic"
     assert args.socket_read_size == 64
+    assert args.start_addr == "0x401000"
+    assert args.end_addr == "0x401100"
+    assert args.with_args is True
+    assert args.no_progress is True
 
 
 def test_get_args_missing_config_exits(monkeypatch):
+    '''A missing --config argument exits via SystemExit.'''
     monkeypatch.setattr(sys, "argv", ["bincorp-generator"])
     with pytest.raises(SystemExit):
         get_args()
 
 
+def test_get_args_version_exits(monkeypatch, capsys):
+    '''--version prints the version and exits with code 0.'''
+    monkeypatch.setattr(sys, "argv", ["bincorp-generator", "--version"])
+    with pytest.raises(SystemExit) as exc:
+        get_args()
+    assert exc.value.code == 0
+    assert "0.1.0" in capsys.readouterr().out
+
+
 def test_get_args_bad_socket_mode_exits(monkeypatch):
+    '''An invalid --socket-mode value exits via SystemExit.'''
     monkeypatch.setattr(sys, "argv", [
         "bincorp-generator", "--config", "c.yml", "--socket-mode", "bogus"])
     with pytest.raises(SystemExit):
@@ -223,6 +286,7 @@ def test_get_args_bad_socket_mode_exits(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_setup_logging_non_verbose():
+    '''Non-verbose logging: root DEBUG, app INFO, angr/cle/claripy WARNING.'''
     setup_logging(False)
     root = logging.getLogger()
     assert root.level == logging.DEBUG
@@ -231,13 +295,16 @@ def test_setup_logging_non_verbose():
     assert logging.getLogger("bincorp_generator").level == logging.INFO
     assert logging.getLogger("angr").level == logging.WARNING
     assert logging.getLogger("cle").level == logging.WARNING
+    assert logging.getLogger("claripy").level == logging.WARNING
 
 
 def test_setup_logging_verbose():
+    '''Verbose logging sets the app, angr, cle, and claripy loggers to DEBUG.'''
     setup_logging(True)
     assert logging.getLogger("bincorp_generator").level == logging.DEBUG
     assert logging.getLogger("angr").level == logging.DEBUG
     assert logging.getLogger("cle").level == logging.DEBUG
+    assert logging.getLogger("claripy").level == logging.DEBUG
 
 
 # ---------------------------------------------------------------------------
@@ -245,11 +312,13 @@ def test_setup_logging_verbose():
 # ---------------------------------------------------------------------------
 
 def test_read_config_valid(tmp_path):
+    '''read_config returns the parsed YAML mapping.'''
     path = _write_config(tmp_path, {"a": 1, "b": "x"})
     assert read_config(path) == {"a": 1, "b": "x"}
 
 
 def test_read_config_non_mapping_raises(tmp_path):
+    '''A YAML list (not a mapping) raises ValueError.'''
     path = tmp_path / "list.yml"
     path.write_text("- 1\n- 2\n", encoding="utf-8")
     with pytest.raises(ValueError, match="did not contain a valid YAML mapping"):
@@ -257,6 +326,7 @@ def test_read_config_non_mapping_raises(tmp_path):
 
 
 def test_read_config_empty_file_raises(tmp_path):
+    '''An empty config file raises ValueError.'''
     path = tmp_path / "empty.yml"
     path.write_text("", encoding="utf-8")
     with pytest.raises(ValueError):
@@ -278,6 +348,7 @@ def test_read_config_empty_file_raises(tmp_path):
     (None, False),
 ])
 def test_is_int(value, expected):
+    '''_is_int accepts real ints and rejects bools, strings, floats, and None.'''
     assert _is_int(value) is expected
 
 
@@ -286,6 +357,7 @@ def test_is_int(value, expected):
 # ---------------------------------------------------------------------------
 
 def test_print_logo(capsys):
+    '''The logo prints non-empty banner text.'''
     _print_logo()
     out = capsys.readouterr().out
     assert out.strip()
@@ -297,11 +369,13 @@ def test_print_logo(capsys):
 # ---------------------------------------------------------------------------
 
 def test_run_missing_config_file(tmp_path):
+    '''A missing config file returns EXIT_CONFIG_ERROR.'''
     rc = _run(_args(config=str(tmp_path / "nope.yml")))
     assert rc == EXIT_CONFIG_ERROR
 
 
 def test_run_invalid_yaml_mapping(tmp_path):
+    '''A config file that is not a YAML mapping returns EXIT_CONFIG_ERROR.'''
     path = tmp_path / "bad.yml"
     path.write_text("- 1\n", encoding="utf-8")
     rc = _run(_args(config=str(path)))
@@ -309,13 +383,14 @@ def test_run_invalid_yaml_mapping(tmp_path):
 
 
 def test_run_validation_error(tmp_path):
-    # Missing binaryfile/args_size/max_offsets/discovery -> config errors
+    '''A config missing required keys returns EXIT_CONFIG_ERROR.'''
     path = _write_config(tmp_path, {"arg_count": 1})
     rc = _run(_args(config=str(path)))
     assert rc == EXIT_CONFIG_ERROR
 
 
 def test_run_logs_warnings_and_errors(tmp_path, caplog, fixture_binary):
+    '''Unknown keys warn and invalid values error, both logged before exit.'''
     config = _valid_config(fixture_binary)
     config["unknown_key"] = 1
     config["arg_count"] = -5  # also produces an error
@@ -332,6 +407,7 @@ def test_run_logs_warnings_and_errors(tmp_path, caplog, fixture_binary):
 # ---------------------------------------------------------------------------
 
 def test_run_success_uses_config_values(tmp_path, fixture_binary):
+    '''A valid config runs to success and the generator receives all values.'''
     path = _write_config(tmp_path, _valid_config(fixture_binary))
     rc = _run(_args(config=str(path)))
     assert rc == EXIT_OK
@@ -355,6 +431,7 @@ def test_run_success_uses_config_values(tmp_path, fixture_binary):
 
 
 def test_run_multiple_arguments_builds_named_details(tmp_path, fixture_binary):
+    '''arg_count > 1 builds one named ArgumentDetails per argument.'''
     config = _valid_config(fixture_binary)
     config["arg_count"] = 2
     path = _write_config(tmp_path, config)
@@ -365,6 +442,7 @@ def test_run_multiple_arguments_builds_named_details(tmp_path, fixture_binary):
 
 
 def test_run_cli_flags_override_config(tmp_path, fixture_binary):
+    '''CLI flags override the corresponding config-file values.'''
     path = _write_config(tmp_path, _valid_config(fixture_binary))
     rc = _run(_args(config=str(path), verbose=True, output_dir="/out",
                     timeout=60, max_steps=1000, stdin_size=32,
@@ -386,6 +464,7 @@ def test_run_cli_flags_override_config(tmp_path, fixture_binary):
 # ---------------------------------------------------------------------------
 
 def test_run_socket_true_in_config(tmp_path, fixture_binary):
+    '''socket: true in the config enables socket mode with defaults.'''
     config = _valid_config(fixture_binary)
     config["socket"] = True
     path = _write_config(tmp_path, config)
@@ -398,6 +477,7 @@ def test_run_socket_true_in_config(tmp_path, fixture_binary):
 
 
 def test_run_socket_mapping_in_config(tmp_path, fixture_binary):
+    '''A socket mapping in the config is honored (mode and read_size).'''
     config = _valid_config(fixture_binary)
     config["socket"] = {"enabled": True, "mode": "symbolic", "read_size": 32}
     path = _write_config(tmp_path, config)
@@ -409,6 +489,7 @@ def test_run_socket_mapping_in_config(tmp_path, fixture_binary):
 
 
 def test_run_socket_false_in_config(tmp_path, fixture_binary):
+    '''socket: false in the config leaves socket_config None.'''
     config = _valid_config(fixture_binary)
     config["socket"] = False
     path = _write_config(tmp_path, config)
@@ -418,6 +499,7 @@ def test_run_socket_false_in_config(tmp_path, fixture_binary):
 
 
 def test_run_socket_enabled_false_in_config(tmp_path, fixture_binary):
+    '''socket: {enabled: false} in the config leaves socket_config None.'''
     config = _valid_config(fixture_binary)
     config["socket"] = {"enabled": False, "mode": "symbolic"}
     path = _write_config(tmp_path, config)
@@ -427,6 +509,7 @@ def test_run_socket_enabled_false_in_config(tmp_path, fixture_binary):
 
 
 def test_run_cli_socket_forces_enabled_over_config_false(tmp_path, fixture_binary):
+    '''The --socket CLI flag forces socket mode on even when the config says false.'''
     config = _valid_config(fixture_binary)
     config["socket"] = False
     path = _write_config(tmp_path, config)
@@ -440,6 +523,7 @@ def test_run_cli_socket_forces_enabled_over_config_false(tmp_path, fixture_binar
 
 
 def test_run_cli_socket_mode_overrides_config(tmp_path, fixture_binary):
+    '''The --socket-mode CLI flag overrides the config-file mode.'''
     config = _valid_config(fixture_binary)
     config["socket"] = True
     path = _write_config(tmp_path, config)
@@ -449,10 +533,151 @@ def test_run_cli_socket_mode_overrides_config(tmp_path, fixture_binary):
 
 
 # ---------------------------------------------------------------------------
+# _run: path config resolution
+# ---------------------------------------------------------------------------
+
+def test_run_no_path_config_by_default(tmp_path, fixture_binary):
+    '''No path keys or path flags -> path_config is None.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path)))
+    assert rc == EXIT_OK
+    assert _FakeCorpusGenerator.last_instance.path_config is None
+
+
+def test_run_path_config_from_config_file(tmp_path, fixture_binary):
+    '''start/end address keys in the config build a PathConfig.'''
+    config = _valid_config(fixture_binary)
+    config["start_addr"] = 0x401000
+    config["end_addr"] = 0x401100
+    config["with_args"] = True
+    path = _write_config(tmp_path, config)
+    rc = _run(_args(config=str(path)))
+    assert rc == EXIT_OK
+    pc = _FakeCorpusGenerator.last_instance.path_config
+    assert pc is not None
+    assert pc.start_addr == 0x401000
+    assert pc.end_addr == 0x401100
+    assert pc.with_args is True
+
+
+def test_run_cli_path_flags_override_config(tmp_path, fixture_binary):
+    '''--start-addr/--end-addr CLI flags override the config-file addresses.'''
+    config = _valid_config(fixture_binary)
+    config["start_addr"] = 0x1000
+    config["end_addr"] = 0x2000
+    config["with_args"] = True
+    path = _write_config(tmp_path, config)
+    rc = _run(_args(config=str(path), start_addr="0x401000",
+                    end_addr="0x401100"))
+    assert rc == EXIT_OK
+    pc = _FakeCorpusGenerator.last_instance.path_config
+    assert pc is not None
+    assert pc.start_addr == 0x401000
+    assert pc.end_addr == 0x401100
+    # with_args comes from the CLI flag (default False), not the config.
+    assert pc.with_args is False
+
+
+def test_run_cli_path_with_args_flag(tmp_path, fixture_binary):
+    '''The --with-args CLI flag sets PathConfig.with_args.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), start_addr="0x1000",
+                    end_addr="0x2000", with_args=True))
+    assert rc == EXIT_OK
+    pc = _FakeCorpusGenerator.last_instance.path_config
+    assert pc is not None
+    assert pc.with_args is True
+
+
+def test_run_cli_path_one_address_returns_config_error(tmp_path, fixture_binary):
+    '''A single --start-addr without --end-addr is a config error.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), start_addr="0x1000"))
+    assert rc == EXIT_CONFIG_ERROR
+    assert _FakeCorpusGenerator.last_instance is None
+
+
+def test_run_cli_path_invalid_address_returns_config_error(tmp_path, fixture_binary):
+    '''An unparseable --start-addr is a config error.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), start_addr="0xZZZ", end_addr="0x2000"))
+    assert rc == EXIT_CONFIG_ERROR
+    assert _FakeCorpusGenerator.last_instance is None
+
+
+def test_run_path_config_only_one_address_returns_config_error(tmp_path,
+                                                               fixture_binary):
+    '''A config with only start_addr (no end_addr) is a config error.'''
+    config = _valid_config(fixture_binary)
+    config["start_addr"] = 0x401000
+    path = _write_config(tmp_path, config)
+    rc = _run(_args(config=str(path)))
+    assert rc == EXIT_CONFIG_ERROR
+    assert _FakeCorpusGenerator.last_instance is None
+
+
+def test_run_path_and_socket_mutually_exclusive(tmp_path, fixture_binary):
+    '''Path mode and socket mode together in the config is a config error.'''
+    config = _valid_config(fixture_binary)
+    config["socket"] = True
+    config["start_addr"] = 0x401000
+    config["end_addr"] = 0x401100
+    path = _write_config(tmp_path, config)
+    rc = _run(_args(config=str(path)))
+    assert rc == EXIT_CONFIG_ERROR
+    assert _FakeCorpusGenerator.last_instance is None
+
+
+def test_run_cli_path_and_socket_flags_mutually_exclusive(tmp_path,
+                                                         fixture_binary):
+    '''
+    The mutual-exclusion check must also fire when both modes are forced on
+    via CLI flags (validate_config only sees config-file values, so a
+    config-file-only check would miss this).
+    '''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), start_addr="0x1000", end_addr="0x2000",
+                    socket=True))
+    assert rc == EXIT_CONFIG_ERROR
+    assert _FakeCorpusGenerator.last_instance is None
+
+
+def test_run_cli_path_and_sharedlib_flags_mutually_exclusive(tmp_path,
+                                                             fixture_binary):
+    '''
+    Same as the socket case, but for the sharedlib CLI flag.
+    '''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), start_addr="0x1000", end_addr="0x2000",
+                    sharedlib=True))
+    assert rc == EXIT_CONFIG_ERROR
+    assert _FakeCorpusGenerator.last_instance is None
+
+
+def test_run_path_result_not_reached_returns_no_path(tmp_path, fixture_binary):
+    '''A path run that does not reach the end address returns EXIT_NO_PATH.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    _FakeCorpusGenerator.return_result = PathResult(reached=False,
+                                                    reason="no control-flow path")
+    rc = _run(_args(config=str(path), start_addr="0x1000", end_addr="0x2000"))
+    assert rc == EXIT_NO_PATH
+
+
+def test_run_path_result_reached_returns_ok(tmp_path, fixture_binary):
+    '''A path run that reaches the end address returns EXIT_OK.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    _FakeCorpusGenerator.return_result = PathResult(reached=True,
+                                                    reason="reachable")
+    rc = _run(_args(config=str(path), start_addr="0x1000", end_addr="0x2000"))
+    assert rc == EXIT_OK
+
+
+# ---------------------------------------------------------------------------
 # _run: generator failure
 # ---------------------------------------------------------------------------
 
 def test_run_generator_error_returns_runtime_error(tmp_path, fixture_binary):
+    '''A generator exception returns EXIT_RUNTIME_ERROR.'''
     path = _write_config(tmp_path, _valid_config(fixture_binary))
     _FakeCorpusGenerator.raise_on_generate = True
     rc = _run(_args(config=str(path)))
@@ -461,6 +686,7 @@ def test_run_generator_error_returns_runtime_error(tmp_path, fixture_binary):
 
 
 def test_run_generator_error_verbose_logs_traceback(tmp_path, fixture_binary, caplog):
+    '''Verbose mode logs the full traceback for a generator failure.'''
     path = _write_config(tmp_path, _valid_config(fixture_binary))
     _FakeCorpusGenerator.raise_on_generate = True
     with caplog.at_level(logging.ERROR, logger="bincorp_generator"):
@@ -471,6 +697,7 @@ def test_run_generator_error_verbose_logs_traceback(tmp_path, fixture_binary, ca
 
 
 def test_run_generator_error_non_verbose_no_traceback(tmp_path, fixture_binary, caplog):
+    '''Non-verbose mode logs the error without a traceback.'''
     path = _write_config(tmp_path, _valid_config(fixture_binary))
     _FakeCorpusGenerator.raise_on_generate = True
     with caplog.at_level(logging.ERROR, logger="bincorp_generator"):
@@ -498,13 +725,30 @@ def test_start_full_cli_flow(tmp_path, fixture_binary, monkeypatch, capsys):
     assert "____" in out  # the logo was printed
 
 
+def test_start_path_not_reached_returns_no_path(tmp_path, fixture_binary,
+                                               monkeypatch):
+    '''
+    The full CLI flow returns EXIT_NO_PATH when the path-mode run reports the
+    end address was not reached.
+    '''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    _FakeCorpusGenerator.return_result = PathResult(reached=False,
+                                                    reason="no control-flow path")
+    monkeypatch.setattr(sys, "argv", [
+        "bincorp-generator", "--config", path,
+        "--start-addr", "0x1000", "--end-addr", "0x2000"])
+    assert start() == EXIT_NO_PATH
+
+
 def test_start_missing_config_returns_config_error(tmp_path, monkeypatch):
+    '''start() returns EXIT_CONFIG_ERROR when the config file is missing.'''
     monkeypatch.setattr(sys, "argv", [
         "bincorp-generator", "--config", str(tmp_path / "nope.yml")])
     assert start() == EXIT_CONFIG_ERROR
 
 
 def test_start_unexpected_error_returns_runtime_error(tmp_path, monkeypatch):
+    '''An unexpected exception in _run returns EXIT_RUNTIME_ERROR.'''
     monkeypatch.setattr(sys, "argv", ["bincorp-generator", "--config", "c.yml"])
     monkeypatch.setattr(bincorp_generator, "setup_logging", lambda verbose: None)
 
@@ -516,6 +760,7 @@ def test_start_unexpected_error_returns_runtime_error(tmp_path, monkeypatch):
 
 
 def test_start_unexpected_error_verbose_logs_traceback(tmp_path, monkeypatch, caplog):
+    '''Verbose mode logs the traceback for an unexpected start() error.'''
     monkeypatch.setattr(sys, "argv", [
         "bincorp-generator", "--config", "c.yml", "--verbose"])
     monkeypatch.setattr(bincorp_generator, "setup_logging", lambda verbose: None)
@@ -535,6 +780,7 @@ def test_start_unexpected_error_verbose_logs_traceback(tmp_path, monkeypatch, ca
 # ---------------------------------------------------------------------------
 
 def test_main_exits_with_ok_code(monkeypatch):
+    '''main() exits with the code returned by start().'''
     monkeypatch.setattr(bincorp_generator, "start", lambda: EXIT_OK)
     with pytest.raises(SystemExit) as exc:
         main()
@@ -542,7 +788,44 @@ def test_main_exits_with_ok_code(monkeypatch):
 
 
 def test_main_exits_with_error_code(monkeypatch):
+    '''main() exits with EXIT_RUNTIME_ERROR when start() fails.'''
     monkeypatch.setattr(bincorp_generator, "start", lambda: EXIT_RUNTIME_ERROR)
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == EXIT_RUNTIME_ERROR
+
+
+# ---------------------------------------------------------------------------
+# version consistency
+# ---------------------------------------------------------------------------
+
+def _package_installed() -> bool:
+    '''
+    True when the bincorp-generator distribution metadata is available; the
+    version-consistency test is skipped when the package is not installed.
+    '''
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        version("bincorp-generator")
+        return True
+    except PackageNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(
+    not _package_installed(), reason="bincorp-generator is not installed")
+def test_version_matches_installed_package():
+    '''
+    The module-level `__version__` must match the version of the installed
+    bincorp-generator distribution (from pyproject.toml).
+    '''
+    from importlib.metadata import version
+    assert bincorp_generator.__version__ == version("bincorp-generator")
+
+
+def test_main_exits_with_no_path_code(monkeypatch):
+    '''main() exits with EXIT_NO_PATH when the path was not reached.'''
+    monkeypatch.setattr(bincorp_generator, "start", lambda: EXIT_NO_PATH)
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == EXIT_NO_PATH

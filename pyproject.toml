@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bincorp-generator"
 version = "0.1.0"
-description = "angr-based fuzzer corpus generator: produces raw binary seeds + manifest for reaching functions, basic blocks, or specific offsets"
+description = "angr-based fuzzer corpus generator: produces raw binary seeds + manifest for reaching functions, basic blocks, or specific offsets, with socket, shared-library, and start→end address path analysis modes."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -16,6 +16,9 @@ keywords = ["angr", "fuzzing", "corpus", "binary-analysis"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
+    "License :: OSI Approved :: MIT License",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Topic :: Security",
     "Topic :: Software Development :: Testing",
 ]
@@ -34,8 +37,13 @@ dev = [
 [project.scripts]
 bincorp-generator = "bincorp_generator:main"
 
+[project.urls]
+Homepage = "https://github.com/Xenios91/BinCorp-Generator"
+Repository = "https://github.com/Xenios91/BinCorp-Generator"
+"Issue Tracker" = "https://github.com/Xenios91/BinCorp-Generator/issues"
+
 [tool.setuptools]
-py-modules = ["bincorp_generator", "corpus_generator", "socket_analysis"]
+py-modules = ["bincorp_generator", "corpus_generator", "path_analysis", "sharedlib_analysis", "socket_analysis"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

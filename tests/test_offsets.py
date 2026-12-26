@@ -1,13 +1,33 @@
 '''
 Tests for find_function_offsets / find_basic_block_offsets against the
-compiled C fixture. Skipped when gcc or angr is unavailable.
+compiled C fixture. These tests import corpus_generator, which imports angr
+at module level, so the whole module is skipped when angr is unavailable.
+The fixtures additionally require gcc to build the binary, and skip when gcc
+is unavailable.
 '''
 
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+
+
+def _angr_available() -> bool:
+    '''
+    True when angr can be imported; the module is skipped when it cannot.
+    '''
+    try:
+        import angr  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+if not _angr_available():
+    pytest.skip("angr is not available", allow_module_level=True)
 
 from corpus_generator import (  # noqa: E402
     find_basic_block_offsets,
@@ -16,6 +36,7 @@ from corpus_generator import (  # noqa: E402
 
 
 def test_find_function_offsets(angr_project, angr_cfg):
+    '''Returns one int offset per CFG function (main plus the four path_* leaves).'''
     offsets = find_function_offsets(angr_project, angr_cfg)
     assert len(offsets) > 0, "expected at least one function offset"
     for offset in offsets:
@@ -25,6 +46,7 @@ def test_find_function_offsets(angr_project, angr_cfg):
 
 
 def test_find_basic_block_offsets(angr_project, angr_cfg):
+    '''Returns int basic-block offsets, at least as many as the number of functions.'''
     offsets = find_basic_block_offsets(angr_project, angr_cfg)
     assert len(offsets) > 0, "expected at least one basic block offset"
     for offset in offsets:
@@ -35,17 +57,19 @@ def test_find_basic_block_offsets(angr_project, angr_cfg):
 
 
 def test_function_offsets_are_unique(angr_project, angr_cfg):
+    '''Function offsets are all distinct.'''
     offsets = find_function_offsets(angr_project, angr_cfg)
     assert len(offsets) == len(set(offsets))
 
 
 def test_basic_block_offsets_are_unique(angr_project, angr_cfg):
+    '''Basic block offsets are all distinct.'''
     offsets = find_basic_block_offsets(angr_project, angr_cfg)
     assert len(offsets) == len(set(offsets))
 
 
 def test_offsets_without_shared_cfg(angr_project):
-    # The module functions must also work when called without a prebuilt CFG
+    '''The offset helpers build their own CFG when called without a prebuilt one.'''
     offsets = find_function_offsets(angr_project)
     assert len(offsets) > 0
     for offset in offsets:

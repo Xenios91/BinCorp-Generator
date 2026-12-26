@@ -1,14 +1,32 @@
 '''
 Tests for the config schema validation in bincorp_generator.validate_config.
 
-These tests are pure Python (no angr, no gcc required).
+These tests import bincorp_generator, which transitively imports angr, so
+the whole module is skipped when angr is unavailable.
 '''
 
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+
+
+def _angr_available() -> bool:
+    '''
+    True when angr can be imported; the module is skipped when it cannot.
+    '''
+    try:
+        import angr  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+if not _angr_available():
+    pytest.skip("angr is not available", allow_module_level=True)
 
 from bincorp_generator import (  # noqa: E402
     EXIT_CONFIG_ERROR,
@@ -38,12 +56,14 @@ def _valid_config(tmp_path: Path) -> dict:
 
 
 def test_valid_config_has_no_errors(tmp_path):
+    '''A fully valid config produces no errors and no warnings.'''
     errors, warnings = validate_config(_valid_config(tmp_path))
     assert errors == []
     assert warnings == []
 
 
 def test_valid_config_with_offset_list(tmp_path):
+    '''A discovery value given as a list of offsets is valid.'''
     config = _valid_config(tmp_path)
     config["discovery"] = [0x401000, 0x401050]
     errors, _ = validate_config(config)
@@ -51,6 +71,7 @@ def test_valid_config_with_offset_list(tmp_path):
 
 
 def test_missing_binaryfile(tmp_path):
+    '''A missing binaryfile key is a config error.'''
     config = _valid_config(tmp_path)
     del config["binaryfile"]
     errors, _ = validate_config(config)
@@ -58,6 +79,7 @@ def test_missing_binaryfile(tmp_path):
 
 
 def test_binaryfile_empty_string(tmp_path):
+    '''A whitespace-only binaryfile is a config error.'''
     config = _valid_config(tmp_path)
     config["binaryfile"] = "   "
     errors, _ = validate_config(config)
@@ -65,6 +87,7 @@ def test_binaryfile_empty_string(tmp_path):
 
 
 def test_binaryfile_not_a_string(tmp_path):
+    '''A non-string binaryfile is a config error.'''
     config = _valid_config(tmp_path)
     config["binaryfile"] = 12345
     errors, _ = validate_config(config)
@@ -72,6 +95,7 @@ def test_binaryfile_not_a_string(tmp_path):
 
 
 def test_binaryfile_missing_file(tmp_path):
+    '''A binaryfile path that does not exist on disk is a config error.'''
     config = _valid_config(tmp_path)
     config["binaryfile"] = str(tmp_path / "does_not_exist")
     errors, _ = validate_config(config)
@@ -79,6 +103,7 @@ def test_binaryfile_missing_file(tmp_path):
 
 
 def test_missing_arg_count(tmp_path):
+    '''A missing arg_count key is a config error.'''
     config = _valid_config(tmp_path)
     del config["arg_count"]
     errors, _ = validate_config(config)
@@ -86,6 +111,7 @@ def test_missing_arg_count(tmp_path):
 
 
 def test_arg_count_negative(tmp_path):
+    '''A negative arg_count is a config error.'''
     config = _valid_config(tmp_path)
     config["arg_count"] = -1
     errors, _ = validate_config(config)
@@ -93,6 +119,7 @@ def test_arg_count_negative(tmp_path):
 
 
 def test_arg_count_zero_is_valid(tmp_path):
+    '''arg_count of 0 (no arguments) is valid.'''
     config = _valid_config(tmp_path)
     config["arg_count"] = 0
     errors, _ = validate_config(config)
@@ -100,7 +127,7 @@ def test_arg_count_zero_is_valid(tmp_path):
 
 
 def test_arg_count_bool_rejected(tmp_path):
-    # bool is a subclass of int; it must still be rejected
+    '''A bool arg_count is rejected even though bool is a subclass of int.'''
     config = _valid_config(tmp_path)
     config["arg_count"] = True
     errors, _ = validate_config(config)
@@ -108,6 +135,7 @@ def test_arg_count_bool_rejected(tmp_path):
 
 
 def test_args_size_missing(tmp_path):
+    '''A missing args_size key is a config error.'''
     config = _valid_config(tmp_path)
     del config["args_size"]
     errors, _ = validate_config(config)
@@ -115,6 +143,7 @@ def test_args_size_missing(tmp_path):
 
 
 def test_args_size_zero_rejected(tmp_path):
+    '''An args_size of 0 is a config error.'''
     config = _valid_config(tmp_path)
     config["args_size"] = 0
     errors, _ = validate_config(config)
@@ -122,6 +151,7 @@ def test_args_size_zero_rejected(tmp_path):
 
 
 def test_args_size_non_integer(tmp_path):
+    '''A non-integer args_size is a config error.'''
     config = _valid_config(tmp_path)
     config["args_size"] = "64"
     errors, _ = validate_config(config)
@@ -129,6 +159,7 @@ def test_args_size_non_integer(tmp_path):
 
 
 def test_max_offsets_missing(tmp_path):
+    '''A missing max_offsets key is a config error.'''
     config = _valid_config(tmp_path)
     del config["max_offsets"]
     errors, _ = validate_config(config)
@@ -136,6 +167,7 @@ def test_max_offsets_missing(tmp_path):
 
 
 def test_max_offsets_unlimited_values_valid(tmp_path):
+    '''max_offsets of -1 or 0 (unlimited) is valid.'''
     for value in (-1, 0):
         config = _valid_config(tmp_path)
         config["max_offsets"] = value
@@ -144,6 +176,7 @@ def test_max_offsets_unlimited_values_valid(tmp_path):
 
 
 def test_max_offsets_positive_valid(tmp_path):
+    '''A positive max_offsets is valid.'''
     config = _valid_config(tmp_path)
     config["max_offsets"] = 5
     errors, _ = validate_config(config)
@@ -151,6 +184,7 @@ def test_max_offsets_positive_valid(tmp_path):
 
 
 def test_max_offsets_below_minus_one_rejected(tmp_path):
+    '''A max_offsets below -1 is a config error.'''
     config = _valid_config(tmp_path)
     config["max_offsets"] = -2
     errors, _ = validate_config(config)
@@ -158,6 +192,7 @@ def test_max_offsets_below_minus_one_rejected(tmp_path):
 
 
 def test_max_offsets_non_integer(tmp_path):
+    '''A non-integer max_offsets is a config error.'''
     config = _valid_config(tmp_path)
     config["max_offsets"] = "unlimited"
     errors, _ = validate_config(config)
@@ -165,6 +200,7 @@ def test_max_offsets_non_integer(tmp_path):
 
 
 def test_discovery_missing(tmp_path):
+    '''A missing discovery key is a config error.'''
     config = _valid_config(tmp_path)
     del config["discovery"]
     errors, _ = validate_config(config)
@@ -172,6 +208,7 @@ def test_discovery_missing(tmp_path):
 
 
 def test_discovery_valid_strings(tmp_path):
+    '''"function" and "basic_block" are valid discovery strings.'''
     for value in ("function", "basic_block"):
         config = _valid_config(tmp_path)
         config["discovery"] = value
@@ -180,6 +217,7 @@ def test_discovery_valid_strings(tmp_path):
 
 
 def test_discovery_invalid_string(tmp_path):
+    '''An unknown discovery string is a config error.'''
     config = _valid_config(tmp_path)
     config["discovery"] = "offsets"
     errors, _ = validate_config(config)
@@ -187,6 +225,7 @@ def test_discovery_invalid_string(tmp_path):
 
 
 def test_discovery_list_with_bad_entry(tmp_path):
+    '''A discovery list containing a non-integer entry is a config error.'''
     config = _valid_config(tmp_path)
     config["discovery"] = [0x401000, "not_an_int"]
     errors, _ = validate_config(config)
@@ -194,6 +233,7 @@ def test_discovery_list_with_bad_entry(tmp_path):
 
 
 def test_discovery_list_with_negative_entry(tmp_path):
+    '''A discovery list containing a negative entry is a config error.'''
     config = _valid_config(tmp_path)
     config["discovery"] = [0x401000, -5]
     errors, _ = validate_config(config)
@@ -201,6 +241,7 @@ def test_discovery_list_with_negative_entry(tmp_path):
 
 
 def test_discovery_non_string_non_list(tmp_path):
+    '''A discovery value that is neither a string nor a list is a config error.'''
     config = _valid_config(tmp_path)
     config["discovery"] = 42
     errors, _ = validate_config(config)
@@ -208,6 +249,7 @@ def test_discovery_non_string_non_list(tmp_path):
 
 
 def test_stdin_size_invalid(tmp_path):
+    '''A stdin_size of 0 is a config error.'''
     config = _valid_config(tmp_path)
     config["stdin_size"] = 0
     errors, _ = validate_config(config)
@@ -215,6 +257,7 @@ def test_stdin_size_invalid(tmp_path):
 
 
 def test_stdin_size_optional(tmp_path):
+    '''stdin_size is optional; omitting it is valid.'''
     config = _valid_config(tmp_path)
     del config["stdin_size"]
     errors, _ = validate_config(config)
@@ -222,6 +265,7 @@ def test_stdin_size_optional(tmp_path):
 
 
 def test_load_libs_invalid(tmp_path):
+    '''A non-bool load_libs is a config error.'''
     config = _valid_config(tmp_path)
     config["load_libs"] = "yes"
     errors, _ = validate_config(config)
@@ -229,6 +273,7 @@ def test_load_libs_invalid(tmp_path):
 
 
 def test_timeout_invalid(tmp_path):
+    '''Zero, negative, string, and bool timeouts are config errors.'''
     for bad in (0, -5, "300", True):
         config = _valid_config(tmp_path)
         config["timeout"] = bad
@@ -237,6 +282,7 @@ def test_timeout_invalid(tmp_path):
 
 
 def test_timeout_float_valid(tmp_path):
+    '''A positive float timeout is valid.'''
     config = _valid_config(tmp_path)
     config["timeout"] = 12.5
     errors, _ = validate_config(config)
@@ -244,6 +290,7 @@ def test_timeout_float_valid(tmp_path):
 
 
 def test_max_steps_invalid(tmp_path):
+    '''A max_steps of 0 is a config error.'''
     config = _valid_config(tmp_path)
     config["max_steps"] = 0
     errors, _ = validate_config(config)
@@ -251,6 +298,7 @@ def test_max_steps_invalid(tmp_path):
 
 
 def test_output_dir_invalid(tmp_path):
+    '''A non-string output_dir is a config error.'''
     config = _valid_config(tmp_path)
     config["output_dir"] = 123
     errors, _ = validate_config(config)
@@ -258,6 +306,7 @@ def test_output_dir_invalid(tmp_path):
 
 
 def test_unknown_key_warns_not_errors(tmp_path):
+    '''An unknown config key produces a warning, not an error.'''
     config = _valid_config(tmp_path)
     config["some_future_key"] = 1
     errors, warnings = validate_config(config)
@@ -266,6 +315,7 @@ def test_unknown_key_warns_not_errors(tmp_path):
 
 
 def test_multiple_errors_accumulate(tmp_path):
+    '''Multiple invalid values yield multiple accumulated errors.'''
     config = _valid_config(tmp_path)
     del config["binaryfile"]
     config["arg_count"] = -3
@@ -275,5 +325,5 @@ def test_multiple_errors_accumulate(tmp_path):
 
 
 def test_exit_code_for_config_errors():
-    # Config errors must use exit code 2, distinct from runtime errors
+    '''Config errors use exit code 2, distinct from runtime errors.'''
     assert EXIT_CONFIG_ERROR == 2

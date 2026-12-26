@@ -24,6 +24,9 @@ sys.path.insert(0, str(REPO_ROOT))
 
 
 def _angr_available() -> bool:
+    '''
+    True when angr can be imported; the module is skipped when it cannot.
+    '''
     try:
         import angr  # noqa: F401
         return True
@@ -36,6 +39,11 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_socket_reachability_e2e(socket_server: Path, tmp_path: Path):
+    '''
+    Reachability mode: a static-only pass that writes socket_report.json and
+    the console report, with no manifest or seed files (no symbolic
+    execution).
+    '''
     out_dir = tmp_path / "socket_out"
     cfg_path = tmp_path / "cfg.yml"
 

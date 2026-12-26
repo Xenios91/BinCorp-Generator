@@ -15,6 +15,9 @@ sys.path.insert(0, str(REPO_ROOT))
 
 
 def _angr_available() -> bool:
+    '''
+    True when angr can be imported; the module is skipped when it cannot.
+    '''
     try:
         import angr  # noqa: F401
         return True
@@ -53,6 +56,7 @@ def reachability(socket_project, socket_cfg_obj, entries):
 
 
 def test_entry_function_is_main(entries):
+    '''main is a socket entry function with at least one read call site.'''
     names = [e.name for e in entries]
     assert "main" in names, f"expected main to be a socket entry function, got {names}"
     main = next(e for e in entries if e.name == "main")
@@ -68,6 +72,7 @@ def test_entry_function_addr_is_hex(entries):
 
 
 def test_handlers_reachable(reachability):
+    '''All three dispatch handlers are socket-reachable.'''
     reachable, _ = reachability
     reachable_names = {r.name for r in reachable}
     for handler in ("handle_alpha", "handle_beta", "handle_gamma"):
@@ -76,6 +81,7 @@ def test_handlers_reachable(reachability):
 
 
 def test_not_reachable_excluded(reachability):
+    '''not_reachable is in the not-reachable set and not the reachable set.'''
     _, not_reachable = reachability
     not_reachable_names = {r.name for r in not_reachable}
     assert "not_reachable" in not_reachable_names, (
@@ -87,6 +93,7 @@ def test_not_reachable_excluded(reachability):
 
 
 def test_reachable_partition_complete(socket_project, reachability):
+    '''The reachable/not-reachable sets are disjoint and cover all functions.'''
     reachable, not_reachable = reachability
     reachable_names = {r.name for r in reachable}
     not_reachable_names = {r.name for r in not_reachable}
@@ -99,7 +106,8 @@ def test_reachable_partition_complete(socket_project, reachability):
 
 
 def test_write_socket_report_schema(socket_project, socket_cfg_obj, entries,
-                                   reachability, tmp_path):
+                                    reachability, tmp_path):
+    '''socket_report.json has the expected schema, config echo, and coverage.'''
     reachable, not_reachable = reachability
     report_path = tmp_path / "socket_report.json"
     write_socket_report(
@@ -165,6 +173,7 @@ def hooked_project(socket_server):
 
 
 def test_install_socket_hooks_returns_expected_addresses(hooked_project):
+    '''install_socket_hooks hooks present read symbols and skips absent ones.'''
     project, hooked = hooked_project
 
     # recv and accept are present in the fixture and must be hooked.
@@ -188,6 +197,7 @@ def test_install_socket_hooks_returns_expected_addresses(hooked_project):
 
 
 def test_hooked_exploration_reaches_handler_with_socket_reads(hooked_project):
+    '''A hooked exploration reaches a handler and records concrete socket reads.'''
     project, _ = hooked_project
 
     cfg = project.analyses.CFGFast()
@@ -217,8 +227,9 @@ def test_hooked_exploration_reaches_handler_with_socket_reads(hooked_project):
 
 
 def test_write_socket_report_includes_seeds_when_provided(socket_project,
-                                                          socket_cfg_obj, entries,
-                                                          reachability, tmp_path):
+                                                           socket_cfg_obj, entries,
+                                                           reachability, tmp_path):
+    '''Provided seeds are written into the report verbatim.'''
     reachable, not_reachable = reachability
     report_path = tmp_path / "socket_report_seeds.json"
     seeds = [{"function": "handle_alpha", "addr": "0x4011a5",

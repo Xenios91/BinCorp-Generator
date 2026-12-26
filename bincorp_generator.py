@@ -2,6 +2,8 @@
 Tool for generating binary executables corpus for dynamic analysis
 '''
 
+__version__ = "0.1.0"
+
 import argparse
 import logging
 import os
@@ -12,22 +14,27 @@ from typing import Optional
 import yaml
 
 from corpus_generator import ArgumentDetails, CorpusGenerator
+from path_analysis import PathConfig
+from sharedlib_analysis import SharedLibConfig
 from socket_analysis import SocketConfig
 
 # Process exit codes
 EXIT_OK = 0
 EXIT_RUNTIME_ERROR = 1
 EXIT_CONFIG_ERROR = 2
+EXIT_NO_PATH = 3
 
 # Config keys that must be present in the config file
 _REQUIRED_KEYS = ("binaryfile", "arg_count", "args_size", "max_offsets", "discovery")
 # Every key the tool currently understands (required + optional)
-_KNOWN_KEYS = _REQUIRED_KEYS + ("stdin_size", "load_libs", "timeout", "max_steps", "output_dir", "socket")
+_KNOWN_KEYS = _REQUIRED_KEYS + ("stdin_size", "load_libs", "timeout", "max_steps", "output_dir",
+                                "socket", "sharedlib",
+                                "start_addr", "end_addr", "with_args")
 
 
 def get_args():
     '''
-    Gets cli args for this tools
+    Gets cli args for this tool. Returns the parsed `argparse.Namespace`.
     '''
 
     parser: argparse.ArgumentParser = argparse.ArgumentParser(
@@ -67,6 +74,40 @@ def get_args():
     parser.add_argument(
         '--socket-read-size', required=False, type=int, default=None,
         help='Size in bytes of the symbolic buffer per socket read (default: 1024)')
+    parser.add_argument(
+        '--sharedlib', required=False, action='store_true',
+        help='Enable shared-library-based analysis (equivalent to `sharedlib: true` in the config)')
+    parser.add_argument(
+        '--sharedlib-mode', required=False, type=str, default=None,
+        choices=('reachability', 'symbolic'),
+        help='Shared-library analysis mode (default: symbolic)')
+    parser.add_argument(
+        '--sharedlib-arg-size', required=False, type=int, default=None,
+        help='Size in bytes of the symbolic buffer per shared-library argument (default: 8)')
+    parser.add_argument(
+        '--sharedlib-arg-count', required=False, type=int, default=None,
+        help='Number of symbolic arguments for shared-library exports (default: 6)')
+    parser.add_argument(
+        '--sharedlib-max-depth', required=False, type=int, default=None,
+        help='Call-graph BFS depth cap for shared-library reachability (default: -1, unlimited)')
+    parser.add_argument(
+        '--start-addr', required=False, type=str, default=None,
+        help='Starting address for path generation (hex 0x... or decimal). '
+             'Must be provided together with --end-addr')
+    parser.add_argument(
+        '--end-addr', required=False, type=str, default=None,
+        help='Ending address for path generation (hex 0x... or decimal). '
+             'Must be provided together with --start-addr')
+    parser.add_argument(
+        '--with-args', required=False, action='store_true',
+        help='Seed the start state with symbolic arguments for a non-entry start '
+             'address (path mode only)')
+    parser.add_argument(
+        '--no-progress', required=False, action='store_true',
+        help='Disable all progress bars (tqdm and angr\'s built-in exploration '
+             'progress bar); milestone log lines are still printed')
+    parser.add_argument(
+        '--version', action='version', version=f"%(prog)s {__version__}")
 
     args: argparse.Namespace = parser.parse_args()
     return args
@@ -74,11 +115,11 @@ def get_args():
 
 def setup_logging(verbose: bool) -> None:
     '''
-    Configures the root logger (StreamHandler to stdout) and the tool/angr/cle
-    loggers symmetrically:
+    Configures the root logger (StreamHandler to stdout) and the tool/angr/cle/
+    claripy loggers symmetrically:
 
-    verbose     -> tool logger DEBUG, angr DEBUG, cle DEBUG
-    non-verbose -> tool logger INFO,  angr WARNING, cle WARNING
+    verbose     -> tool logger DEBUG, angr DEBUG, cle DEBUG, claripy DEBUG
+    non-verbose -> tool logger INFO,  angr WARNING, cle WARNING, claripy WARNING
     '''
     root = logging.getLogger()
     root.setLevel(logging.DEBUG)
@@ -91,11 +132,16 @@ def setup_logging(verbose: bool) -> None:
     angr_level = logging.DEBUG if verbose else logging.WARNING
     logging.getLogger("angr").setLevel(angr_level)
     logging.getLogger("cle").setLevel(angr_level)
+    # claripy is angr's solver backend and logs under its own top-level name;
+    # without this it inherits the root DEBUG level and floods non-verbose runs.
+    logging.getLogger("claripy").setLevel(angr_level)
 
 
 def read_config(config_file_name: str) -> dict:
     '''
     Opens the binary objects config file to read in details on how to parse it.
+    Returns the parsed YAML as a dict. Raises `ValueError` when the file
+    does not contain a YAML mapping.
     '''
     with open(config_file_name, 'r', encoding='utf-8') as config_file:
         yaml_contents = yaml.safe_load(config_file)
@@ -136,7 +182,9 @@ def validate_config(config: dict) -> tuple[list[str], list[str]]:
         if not isinstance(binaryfile, str) or not binaryfile.strip():
             errors.append("'binaryfile' must be a non-empty string")
         elif not os.path.isfile(binaryfile):
-            errors.append(f"'binaryfile' does not exist: {binaryfile}")
+            errors.append(
+                f"'binaryfile' does not exist: {binaryfile} (check the path; "
+                f"relative paths are resolved from the current working directory)")
 
     if "arg_count" not in config:
         errors.append("config is missing the required key 'arg_count'")
@@ -207,7 +255,74 @@ def validate_config(config: dict) -> tuple[list[str], list[str]]:
             for caught in caught_warnings:
                 warnings.append(str(caught.message))
 
+    if "sharedlib" in config:
+        sharedlib_value = config["sharedlib"]
+        if sharedlib_value is not None and not isinstance(sharedlib_value, (bool, dict)):
+            errors.append("'sharedlib' must be a boolean or a mapping")
+        else:
+            with _warnings.catch_warnings(record=True) as caught_warnings:
+                _warnings.simplefilter("always")
+                try:
+                    SharedLibConfig.from_config_dict(sharedlib_value)
+                except ValueError as e:
+                    errors.append(str(e))
+            for caught in caught_warnings:
+                warnings.append(str(caught.message))
+
+    # -- path mode (start_addr / end_addr / with_args) -----------------------
+    # These are top-level config keys (not nested under a mapping). Build a
+    # sub-dict from whichever are present and normalize it via PathConfig.
+    path_subdict: dict = {}
+    for key in ("start_addr", "end_addr", "with_args"):
+        if key in config and config[key] is not None:
+            path_subdict[key] = config[key]
+    if "with_args" in path_subdict and not isinstance(path_subdict["with_args"], bool):
+        # Report the type error up front so a lone non-bool with_args (with no
+        # addresses) is caught; drop it so PathConfig does not double-report.
+        errors.append("'with_args' must be a boolean")
+        del path_subdict["with_args"]
+    if path_subdict:
+        with _warnings.catch_warnings(record=True) as caught_warnings:
+            _warnings.simplefilter("always")
+            try:
+                PathConfig.from_config_dict(path_subdict)
+            except ValueError as e:
+                errors.append(str(e))
+        for caught in caught_warnings:
+            warnings.append(str(caught.message))
+
+    # path mode is mutually exclusive with socket and sharedlib modes: at most
+    # one mode may be enabled in a single run.
+    path_enabled = "start_addr" in config and "end_addr" in config
+    if path_enabled and _mode_enabled(config.get("socket")):
+        errors.append("path mode (start_addr/end_addr) and socket mode are mutually exclusive")
+    if path_enabled and _mode_enabled(config.get("sharedlib")):
+        errors.append("path mode (start_addr/end_addr) and sharedlib mode are mutually exclusive")
+
+    # socket and sharedlib modes are mutually exclusive with each other: at most
+    # one may be enabled in a single run.
+    if _mode_enabled(config.get("socket")) and _mode_enabled(config.get("sharedlib")):
+        errors.append("socket and sharedlib modes are mutually exclusive")
+
     return errors, warnings
+
+
+def _mode_enabled(value) -> bool:
+    '''
+    True when a `socket`/`sharedlib` config value resolves to an enabled mode.
+
+    `None` / `False` / a mapping with `enabled: False` are disabled; `True`
+    and any mapping without an explicit `enabled: False` are enabled. Invalid
+    values are treated as disabled here (they are reported as errors by
+    `validate_config` independently).
+    '''
+    if value is None or value is False:
+        return False
+    if value is True:
+        return True
+    if isinstance(value, dict):
+        return value.get("enabled", True) is True
+    return False
 
 
 def _resolve_socket_config(args: argparse.Namespace, config: dict):
@@ -242,7 +357,103 @@ def _resolve_socket_config(args: argparse.Namespace, config: dict):
     return socket_config
 
 
+def _resolve_sharedlib_config(args: argparse.Namespace, config: dict):
+    '''
+    Resolves the effective shared-library config using CLI > config > default
+    precedence:
+      - `--sharedlib` forces sharedlib mode on with fully-defaulted settings
+      - otherwise the config `sharedlib` value (bool or mapping) is normalized
+      - `--sharedlib-mode` / `--sharedlib-arg-size` / `--sharedlib-arg-count` /
+        `--sharedlib-max-depth` override the corresponding fields when provided
+
+    Returns a `SharedLibConfig`, or `None` when sharedlib mode is disabled.
+    '''
+    sharedlib_config: Optional[SharedLibConfig] = None
+    if args.sharedlib:
+        sharedlib_config = SharedLibConfig()
+    else:
+        sharedlib_value = config.get("sharedlib")
+        if sharedlib_value is not None:
+            # Warnings were already surfaced by validate_config; don't repeat them
+            with _warnings.catch_warnings():
+                _warnings.simplefilter("ignore")
+                sharedlib_config = SharedLibConfig.from_config_dict(sharedlib_value)
+
+    if sharedlib_config is None or not sharedlib_config.enabled:
+        return None
+
+    if args.sharedlib_mode is not None:
+        sharedlib_config.mode = args.sharedlib_mode
+    if args.sharedlib_arg_size is not None:
+        sharedlib_config.arg_size = args.sharedlib_arg_size
+    if args.sharedlib_arg_count is not None:
+        sharedlib_config.arg_count = args.sharedlib_arg_count
+    if args.sharedlib_max_depth is not None:
+        sharedlib_config.max_depth = args.sharedlib_max_depth
+    return sharedlib_config
+
+
+def _parse_addr(value: str) -> int:
+    '''
+    Parses a CLI-provided address string (hex 0x... or decimal) into a
+    non-negative int. Raises `ValueError` for invalid input.
+    '''
+    if not isinstance(value, str):
+        raise ValueError(f"address must be a string, got {type(value).__name__}")
+    text = value.strip()
+    if not text:
+        raise ValueError("address must be a non-empty string")
+    try:
+        addr = int(text, 16) if text.lower().startswith("0x") else int(text, 10)
+    except ValueError:
+        raise ValueError(f"invalid address: {value!r} (expected hex 0x... or decimal)")
+    if addr < 0:
+        raise ValueError(f"address must be non-negative, got {value!r}")
+    return addr
+
+
+def _resolve_path_config(args: argparse.Namespace, config: dict) -> Optional[PathConfig]:
+    '''
+    Resolves the effective path config using CLI > config > default precedence:
+      - if either `--start-addr` or `--end-addr` is provided, both must be and
+        the CLI values win (config addresses are ignored)
+      - otherwise the config `start_addr` / `end_addr` / `with_args` keys are
+        normalized via `PathConfig.from_config_dict`
+
+    Returns a `PathConfig`, or `None` when path mode is disabled. Raises
+    `ValueError` when only one CLI address is provided.
+    '''
+    cli_start = getattr(args, "start_addr", None)
+    cli_end = getattr(args, "end_addr", None)
+    cli_with_args = getattr(args, "with_args", False)
+
+    if cli_start is not None or cli_end is not None:
+        if cli_start is None or cli_end is None:
+            missing = "end-addr" if cli_start is not None else "start-addr"
+            raise ValueError(
+                f"--start-addr and --end-addr must be provided together "
+                f"(missing --{missing})")
+        return PathConfig(
+            start_addr=_parse_addr(cli_start),
+            end_addr=_parse_addr(cli_end),
+            with_args=cli_with_args)
+
+    path_subdict: dict = {}
+    for key in ("start_addr", "end_addr", "with_args"):
+        if key in config and config[key] is not None:
+            path_subdict[key] = config[key]
+    if not path_subdict:
+        return None
+    # Warnings were already surfaced by validate_config; don't repeat them
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        return PathConfig.from_config_dict(path_subdict)
+
+
 def _print_logo():
+    '''
+    Prints the ASCII-art banner for the tool.
+    '''
     logo = """  ____  _        _____                        _____                           _
   |  _ \\(_)      / ____|                      / ____|                         | |
   | |_) |_ _ __ | |     ___  _ __ _ __ ______| |  __  ___ _ __   ___ _ __ __ _| |_ ___  _ __
@@ -263,11 +474,13 @@ def _run(args: argparse.Namespace) -> int:
     logger = logging.getLogger(__name__)
 
     config_file_name: str = args.config
-    logger.info("Loading config...")
+    logger.info("Loading config from %s...", config_file_name)
     try:
         config: dict = read_config(config_file_name)
     except FileNotFoundError:
-        logger.error("config file not found: %s", config_file_name)
+        logger.error(
+            "config file not found: %s (check the path; relative paths are "
+            "resolved from the current working directory)", config_file_name)
         return EXIT_CONFIG_ERROR
     except (OSError, yaml.YAMLError, ValueError) as e:
         logger.error("could not read config file %s: %s", config_file_name, e)
@@ -305,8 +518,77 @@ def _run(args: argparse.Namespace) -> int:
     max_steps = _opt(args.max_steps, "max_steps", 100000)
     output_dir = _opt(args.output_dir, "output_dir", None)
     socket_config = _resolve_socket_config(args, config)
+    sharedlib_config = _resolve_sharedlib_config(args, config)
 
-    logger.info("Config Loaded!")
+    # socket and sharedlib modes are mutually exclusive; the check here also
+    # covers the case where both are forced on via CLI flags.
+    if socket_config is not None and sharedlib_config is not None:
+        logger.error("socket and sharedlib modes are mutually exclusive")
+        return EXIT_CONFIG_ERROR
+
+    try:
+        path_config = _resolve_path_config(args, config)
+    except ValueError as e:
+        logger.error("invalid path config: %s", e)
+        return EXIT_CONFIG_ERROR
+
+    # Path mode is mutually exclusive with socket and sharedlib modes. This
+    # check also covers the case where the modes are forced on via CLI flags,
+    # which validate_config cannot see (it only inspects config-file values).
+    if path_config is not None and socket_config is not None:
+        logger.error("path mode (start_addr/end_addr) and socket mode are mutually exclusive")
+        return EXIT_CONFIG_ERROR
+    if path_config is not None and sharedlib_config is not None:
+        logger.error("path mode (start_addr/end_addr) and sharedlib mode are mutually exclusive")
+        return EXIT_CONFIG_ERROR
+
+    # Validate the effective CLI overrides before constructing the generator.
+    # The config-file equivalents are validated by validate_config, but the CLI
+    # values bypass that path, so they are checked here with the same rules.
+    for flag, value in (
+        ("--stdin-size", stdin_size),
+        ("--socket-read-size",
+         socket_config.read_size if socket_config is not None else None),
+        ("--sharedlib-arg-size",
+         sharedlib_config.arg_size if sharedlib_config is not None else None),
+    ):
+        if value is not None and (not _is_int(value) or value <= 0):
+            logger.error("%s must be a positive integer, got %r", flag, value)
+            return EXIT_CONFIG_ERROR
+
+    for flag, value in (
+        ("--num-finds", args.num_finds),
+        ("--sharedlib-max-depth",
+         sharedlib_config.max_depth if sharedlib_config is not None else None),
+    ):
+        if value is not None and (not _is_int(value) or value < -1):
+            logger.error("%s must be an integer >= -1 (-1 or 0 mean unlimited), "
+                         "got %r", flag, value)
+            return EXIT_CONFIG_ERROR
+
+    for flag, value in (
+        ("--timeout", timeout),
+        ("--max-steps", max_steps),
+    ):
+        if value is not None and (isinstance(value, bool)
+                                  or not isinstance(value, (int, float))
+                                  or value <= 0):
+            logger.error("%s must be a number > 0, got %r", flag, value)
+            return EXIT_CONFIG_ERROR
+
+    if path_config is not None:
+        mode_name = "path"
+    elif socket_config is not None:
+        mode_name = f"socket:{socket_config.mode}"
+    elif sharedlib_config is not None:
+        mode_name = f"sharedlib:{sharedlib_config.mode}"
+    else:
+        mode_name = "standard"
+    logger.info(
+        "Config loaded: binary=%s, mode=%s, discovery=%r, max_offsets=%d, "
+        "timeout=%ss, max_steps=%d, output_dir=%s",
+        filename, mode_name, discovery, max_offsets, timeout, max_steps,
+        output_dir)
 
     try:
         generator: CorpusGenerator = CorpusGenerator(
@@ -314,14 +596,25 @@ def _run(args: argparse.Namespace) -> int:
             stdin_size=stdin_size, load_libs=load_libs,
             timeout=timeout, max_steps=max_steps, output_dir=output_dir,
             arch=args.arch, num_finds=args.num_finds,
-            socket_config=socket_config)
-        generator.generate_corpus()
+            socket_config=socket_config,
+            sharedlib_config=sharedlib_config,
+            path_config=path_config,
+            show_progress=not getattr(args, "no_progress", False))
+        result = generator.generate_corpus()
     except Exception as e:
         if args.verbose:
             logger.error("failed to analyze binary %s: %s", filename, e, exc_info=True)
         else:
-            logger.error("failed to analyze binary %s: %s", filename, e)
+            logger.error("failed to analyze binary %s: %s "
+                         "(re-run with --verbose for the full traceback)",
+                         filename, e)
         return EXIT_RUNTIME_ERROR
+
+    if result is not None and not result.reached:
+        logger.warning(
+            "no path found between the configured start and end addresses "
+            "(exit code %d)", EXIT_NO_PATH)
+        return EXIT_NO_PATH
 
     return EXIT_OK
 

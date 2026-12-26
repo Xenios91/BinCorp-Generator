@@ -4,7 +4,7 @@ Socket configuration and static socket reachability analysis.
 `SocketConfig` (with `from_config_dict`) normalizes the `socket` config key,
 accepting either the boolean "socket flag" sugar or a full mapping.
 
-Phase 2 adds the static reachability pass: `find_socket_entry_functions`
+The static reachability pass consists of: `find_socket_entry_functions`
 finds main-binary functions that call a socket read symbol,
 `find_socket_reachable_functions` computes the forward-reachable set over the
 CFG call graph, and `write_socket_report` emits `socket_report.json`.
@@ -14,6 +14,8 @@ import json
 import warnings
 import weakref
 from dataclasses import dataclass, field
+
+from tqdm import tqdm
 
 # Accepted values for the `type` and `mode` sub-keys
 _SOCKET_TYPES = ("tcp", "udp", "unix")
@@ -282,23 +284,47 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
     # can use it as a plain list (len/append/iteration), and is a
     # SimStatePlugin so it is copied along with the state on SimState.copy().
     class _SocketReads(angr.SimStatePlugin, list):
+        '''
+        Per-state store of the symbolic socket reads. Subclasses `list` so
+        callers can use it as a plain list, and is a `SimStatePlugin` so it
+        is carried over by `SimState.copy()`.
+        '''
+
         def __init__(self, *args, **kwargs):
+            '''
+            Initializes both the plugin and the list bases so the instance
+            behaves as a plain empty list.
+            '''
             super().__init__()
             list.__init__(self)
 
         @angr.SimStatePlugin.memo
         def copy(self, memo=None):
+            '''
+            Returns a fresh `_SocketReads` with the same reads, so each
+            copied state keeps exactly the reads it performed.
+            '''
             new = _SocketReads()
             new.extend(self)
             return new
 
         def merge(self, others, merge_conditions, common_ancestor=None):
+            '''
+            Returns False: the read buffers are never merged across states.
+            '''
             return False
 
         def widen(self, others):
+            '''
+            Returns False: the read buffers are never widened.
+            '''
             return False
 
     def _reads_of(state):
+        '''
+        Returns the state's `socket_reads` plugin, registering an empty
+        `_SocketReads` on the state first if it has none yet.
+        '''
         reads = getattr(state, "socket_reads", None)
         if reads is None:
             reads = _SocketReads()
@@ -328,15 +354,42 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         return n
 
     class _RecvHook(angr.SimProcedure):
+        '''
+        Hook for `recv`: models the read via `_do_read`.
+        '''
+
         def run(self, fd, buf, count, flags):
+            '''
+            Performs one modeled socket read into `buf` and returns the
+            byte count.
+            '''
             return _do_read(self.state, buf, count)
 
     class _RecvfromHook(angr.SimProcedure):
+        '''
+        Hook for `recvfrom`: models the read via `_do_read` (the source
+        address is ignored).
+        '''
+
         def run(self, fd, buf, count, flags, src_addr, addrlen):
+            '''
+            Performs one modeled socket read into `buf` and returns the
+            byte count.
+            '''
             return _do_read(self.state, buf, count)
 
     class _RecvmsgHook(angr.SimProcedure):
+        '''
+        Hook for `recvmsg`: resolves the iovec from the `msghdr` and models
+        the read via `_do_read`.
+        '''
+
         def run(self, fd, msg, flags):
+            '''
+            Resolves the iovec from `msg` (best-effort, x86-64 offsets) and
+            performs one modeled socket read; falls back to an unfilled read
+            when the iovec cannot be resolved.
+            '''
             # Best-effort iovec read using x86-64 struct msghdr offsets
             # (msg_iov at +16, iovec iov_base/iov_len at +0/+8). Falls back to
             # an unfilled read of cfg.read_size bytes if the iovec cannot be
@@ -354,15 +407,39 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
             return _do_read(self.state, buf, count)
 
     class _AcceptHook(angr.SimProcedure):
+        '''
+        Hook for `accept`: returns a concrete fake client fd so the server
+        loop proceeds without a real network.
+        '''
+
         def run(self, sockfd, addr, addrlen):
+            '''
+            Returns the fake client fd 3.
+            '''
             return 3
 
     class _SendHook(angr.SimProcedure):
+        '''
+        Hook for `send`: no-op that returns the (concretized) length so
+        reply paths do not dead-end.
+        '''
+
         def run(self, fd, src, length, flags):
+            '''
+            Returns the concretized send length.
+            '''
             return self.state.solver.eval(length)
 
     class _SendtoHook(angr.SimProcedure):
+        '''
+        Hook for `sendto`: no-op that returns the (concretized) length so
+        reply paths do not dead-end.
+        '''
+
         def run(self, fd, src, length, flags, dest_addr, addrlen):
+            '''
+            Returns the concretized send length.
+            '''
             return self.state.solver.eval(length)
 
     read_hook_classes = {
@@ -374,6 +451,10 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
     hooked: dict[str, int] = {}
 
     def _resolve(name):
+        '''
+        Resolves a symbol name to its rebased address in the binary, or
+        `None` when the symbol is not present.
+        '''
         sym = project.loader.find_symbol(name)
         return sym.rebased_addr if sym is not None else None
 
@@ -401,7 +482,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
     return hooked
 
 
-def find_socket_entry_functions(project, cfg, read_syms=None):
+def find_socket_entry_functions(project, cfg, read_syms=None, show_progress=True):
     '''
     Finds the main-binary functions that directly call a socket read symbol.
 
@@ -409,6 +490,10 @@ def find_socket_entry_functions(project, cfg, read_syms=None):
     resolves to a symbol in `read_syms` (default: the configured
     `cfg.read_syms`, i.e. recv/recvfrom/recvmsg), the function is a socket
     entry function.
+
+    `show_progress` toggles the tqdm progress bar over the CFG edge scan
+    (disabled by the `--no-progress` CLI flag); it has no effect on the
+    return value.
 
     Returns a list of `SocketEntryFunction` (name, hex addr, hex
     read_call_sites) sorted by address.
@@ -428,7 +513,9 @@ def find_socket_entry_functions(project, cfg, read_syms=None):
 
     # Collect read-symbol call sites grouped by caller function
     call_sites_by_func: dict[int, list[int]] = {}
-    for u, v, data in cfg_analysis.graph.edges(data=True):
+    for u, v, data in tqdm(cfg_analysis.graph.edges(data=True),
+                           desc="Finding socket entry functions",
+                           disable=None if show_progress else True):
         if not isinstance(data, dict):
             continue
         if data.get("jumpkind") != "Ijk_Call":
@@ -458,7 +545,7 @@ def find_socket_entry_functions(project, cfg, read_syms=None):
     return entries
 
 
-def find_socket_reachable_functions(project, entry_funcs, cfg=None):
+def find_socket_reachable_functions(project, entry_funcs, cfg=None, show_progress=True):
     '''
     Computes the set of main-binary functions reachable via the socket.
 
@@ -466,6 +553,10 @@ def find_socket_reachable_functions(project, entry_funcs, cfg=None):
     entry functions (and their callees transitively), filtered to
     main-binary functions. A function is socket-reachable if it is an entry
     function or is transitively called from one.
+
+    `show_progress` toggles the tqdm progress bar over the CFG edge scan
+    (disabled by the `--no-progress` CLI flag); it has no effect on the
+    return value.
 
     Returns a tuple `(reachable, not_reachable)` where each is a list of
     `FunctionRef` (name, hex addr) sorted by address. `not_reachable` is the
@@ -483,7 +574,9 @@ def find_socket_reachable_functions(project, entry_funcs, cfg=None):
     # Build a function-level call graph: caller entry addr -> set of callee
     # entry addrs (call edges only).
     func_call_graph: dict[int, set[int]] = {}
-    for u, v, data in cfg_analysis.graph.edges(data=True):
+    for u, v, data in tqdm(cfg_analysis.graph.edges(data=True),
+                           desc="Computing socket reachability",
+                           disable=None if show_progress else True):
         if not isinstance(data, dict):
             continue
         if data.get("jumpkind") != "Ijk_Call":

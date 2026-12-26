@@ -17,9 +17,15 @@ FIXTURE_SOURCE = FIXTURES_DIR / "branch_prog.c"
 FIXTURE_BINARY = FIXTURES_DIR / "branch_prog"
 SOCKET_FIXTURE_SOURCE = FIXTURES_DIR / "socket_server.c"
 SOCKET_FIXTURE_BINARY = FIXTURES_DIR / "socket_server"
+SHARED_LIB_FIXTURE_SOURCE = FIXTURES_DIR / "libtest.c"
+SHARED_LIB_FIXTURE_BINARY = FIXTURES_DIR / "libtest.so"
+SHARED_LIB_PE_FIXTURE = FIXTURES_DIR / "testlib.dll"
 
 
 def _angr_available() -> bool:
+    '''
+    True when angr can be imported; used to skip angr-dependent tests.
+    '''
     try:
         import angr  # noqa: F401
         return True
@@ -28,15 +34,24 @@ def _angr_available() -> bool:
 
 
 def _gcc_available() -> bool:
+    '''
+    True when the `gcc` binary is on the PATH.
+    '''
     return shutil.which("gcc") is not None
 
 
 def _require_gcc():
+    '''
+    Skips the calling test when gcc is not available.
+    '''
     if not _gcc_available():
         pytest.skip("gcc is not available; cannot build the fixture binary")
 
 
 def _require_angr():
+    '''
+    Skips the calling test when angr is not available.
+    '''
     if not _angr_available():
         pytest.skip("angr is not available; skipping angr-dependent test")
 
@@ -127,3 +142,66 @@ def socket_cfg(socket_project):
     cfg = socket_project.analyses.CFGFast()
     cfg.normalize()
     return cfg
+
+
+@pytest.fixture(scope="session")
+def libtest_so() -> Path:
+    '''
+    Builds tests/fixtures/libtest.so once per session. Returns the path to
+    the compiled shared library. Skips when gcc is missing or the build fails.
+    '''
+    _require_gcc()
+
+    if not SHARED_LIB_FIXTURE_SOURCE.is_file():
+        pytest.skip(f"fixture source not found: {SHARED_LIB_FIXTURE_SOURCE}")
+
+    build_cmd = ["gcc", "-O0", "-shared", "-fPIC",
+                 "-o", str(SHARED_LIB_FIXTURE_BINARY), str(SHARED_LIB_FIXTURE_SOURCE)]
+    result = subprocess.run(
+        build_cmd, capture_output=True, text=True, cwd=str(REPO_ROOT))
+    if result.returncode != 0:
+        pytest.skip(f"failed to build shared library fixture:\n{result.stderr}")
+
+    return SHARED_LIB_FIXTURE_BINARY
+
+
+@pytest.fixture(scope="session")
+def sharedlib_project(libtest_so) -> "object":
+    '''
+    Loads the libtest.so fixture into a single shared angr Project (session
+    scope) so CFG analysis is only done once. Skips when angr is unavailable.
+    '''
+    _require_angr()
+    import angr
+
+    project = angr.Project(str(libtest_so), auto_load_libs=False)
+    return project
+
+
+@pytest.fixture(scope="session")
+def sharedlib_cfg(sharedlib_project):
+    '''
+    Shared CFGFast analysis for the shared library project, registered as the
+    project's shared CFG so the sharedlib analysis reuses it.
+    '''
+    from socket_analysis import register_shared_cfg
+
+    cfg = sharedlib_project.analyses.CFGFast()
+    cfg.normalize()
+    register_shared_cfg(sharedlib_project, cfg)
+    return cfg
+
+
+@pytest.fixture(scope="session")
+def dll_fixture() -> Path:
+    '''
+    Returns the path to the precompiled PE fixture testlib.dll, or skips the
+    calling test when the artifact is not present. testlib.dll is not committed;
+    build it by cross-compiling tests/fixtures/libtest.c with MinGW (e.g.
+    `x86_64-w64-mingw32-gcc -shared -O0 -o tests/fixtures/testlib.dll
+    tests/fixtures/libtest.c`) — the PE tests skip automatically when it is
+    missing.
+    '''
+    if not SHARED_LIB_PE_FIXTURE.is_file():
+        pytest.skip("PE fixture testlib.dll not present")
+    return SHARED_LIB_PE_FIXTURE
