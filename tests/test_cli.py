@@ -257,6 +257,15 @@ def test_get_args_all_flags(monkeypatch):
     assert args.no_progress is True
 
 
+def test_get_args_float_timeout(monkeypatch):
+    '''--timeout accepts float values, matching the YAML config validator.'''
+    monkeypatch.setattr(sys, "argv", [
+        "bincorp-generator", "--config", "cfg.yml", "--timeout", "1.5",
+    ])
+    args = get_args()
+    assert args.timeout == 1.5
+
+
 def test_get_args_missing_config_exits(monkeypatch):
     '''A missing --config argument exits via SystemExit.'''
     monkeypatch.setattr(sys, "argv", ["bincorp-generator"])

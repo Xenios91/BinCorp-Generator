@@ -1,5 +1,5 @@
 // For format details, see https://aka.ms/devcontainer.json. For config options, see the README at:
-// https://github.com/microsoft/vscode-dev-containers/tree/v0.234.0/containers/python-3
+// https://github.com/microsoft/vscode-dev-containers/tree/v0.428.0/containers/python-3
 {
 	"name": "Python 3",
 	"build": {
@@ -7,9 +7,9 @@
 		"context": "..",
 		"args": { 
 			// Update 'VARIANT' to pick a Python version: 3, 3.10, 3.9, 3.8, 3.7, 3.6
-			// Append -bullseye or -buster to pin to an OS version.
-			// Use -bullseye variants on local on arm64/Apple Silicon.
-			"VARIANT": "3.10-bullseye",
+			// Append -bookworm or -bullseye to pin to an OS version.
+			// Use -bookworm variants on local arm64/Apple Silicon.
+			"VARIANT": "3.13-bookworm",
 			// Options
 			"NODE_VERSION": "none"
 		}
@@ -42,7 +42,7 @@
 
 	// Install project dependencies (angr, PyYAML, tqdm) and the C toolchain
 	// (gcc) used to build the test fixture when the container is created.
-	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y gcc && pip3 install --user -r requirements.txt",
+	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y gcc && pip install -e .[dev]",
 
 	// Comment out to connect as root instead. More info: https://aka.ms/vscode-remote/containers/non-root.
 	"remoteUser": "vscode"

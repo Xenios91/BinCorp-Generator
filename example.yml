@@ -1,6 +1,7 @@
 # Standard-mode example: argv + stdin corpus generation.
 #
-# This config targets the committed `branch_prog` fixture, so it is runnable
+# This config targets the `branch_prog` fixture, built from the committed
+# source `tests/fixtures/branch_prog.c`, so it is runnable
 # as-is once the fixture is built (from the project root):
 #   gcc -O0 -o tests/fixtures/branch_prog tests/fixtures/branch_prog.c
 #

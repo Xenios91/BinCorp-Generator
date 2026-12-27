@@ -49,10 +49,10 @@ def get_args():
         '--output-dir', required=False, type=str, default=None,
         help='Directory to write seed files and the manifest into (default: <binary_name>_corpus next to the binary)')
     parser.add_argument(
-        '--timeout', required=False, type=int, default=None,
+        '--timeout', required=False, type=float, default=None,
         help='Wall-clock timeout in seconds for the symbolic exploration (default: 300)')
     parser.add_argument(
-        '--max-steps', required=False, type=int, default=None,
+        '--max-steps', required=False, type=float, default=None,
         help='Maximum number of state steps for the symbolic exploration (default: 100000)')
     parser.add_argument(
         '--stdin-size', required=False, type=int, default=None,

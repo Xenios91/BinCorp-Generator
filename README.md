@@ -4,7 +4,7 @@
 
 ## General Information
 - Author: Corey Hartman
-- Language: Python 3.10
+- Language: Python 3.13
 - Supported Architectures: MIPS, ARM, x86, x86-64
 - Description: Analyzes binary executables and generates a test corpus. Each corpus entry is a raw binary seed (resolved CLI argument bytes followed by consumed stdin bytes) that drives the target program to a given address.
 
@@ -15,13 +15,13 @@
   - **Path generation** ([Path Generation](#path-generation-start--end-address)): produces the concrete input that drives the program from a start address to an end address.
 
 ## Setup
-- Requires Python 3.10 (tested on 3.10; requires `>=3.10`).
+- Requires Python `>=3.13` (CI tested on 3.10–3.13).
 - DevContainer included within the project (installs `angr`, `PyYAML`, `tqdm`, and `gcc` on container create).
 - Install requirements ```pip install -r requirements.txt``` (or ```pip install -e .[dev]``` for development, which also installs `pytest` and `ruff`).
 - Note: I recommend using a Python virtual environment.
 
 ## Utilization
-- Set the binary file and argument configuration within a yaml file, use the `--config` flag to set the configuration. ```--config=example.yml``` A template version of this file is available, named ```example.yml``` — it targets the committed `tests/fixtures/branch_prog` fixture, so build the fixture first (see [Example 1](#1-standard-mode-argv--stdin-corpus-generation-on-branch_prog)) and it runs as-is. A worked example for the shared-library (`.so`/`.dll`) analysis feature is available, named ```example_sharedlib.yml``` (it targets the committed `tests/fixtures/libtest.so` fixture).
+- Set the binary file and argument configuration within a yaml file, use the `--config` flag to set the configuration. ```--config=example.yml``` A template version of this file is available, named ```example.yml``` — it targets the `tests/fixtures/branch_prog` fixture, built from the committed source `tests/fixtures/branch_prog.c`, so build the fixture first (see [Example 1](#1-standard-mode-argv--stdin-corpus-generation-on-branch_prog)) and it runs as-is. A worked example for the shared-library (`.so`/`.dll`) analysis feature is available, named ```example_sharedlib.yml``` (it targets the committed `tests/fixtures/libtest.so` fixture).
 - The tool writes one raw binary seed per reached path (```seed_NNNN.bin```) plus a ```manifest.json``` into the output directory (see [Output Format](#output-format) below).
 - The `--verbose` flag controls the tool's own logging level: `DEBUG` when set, `INFO` when not (the angr, cle, and claripy loggers follow the same mapping: `DEBUG` when verbose, `WARNING` otherwise).
 - All diagnostics, the coverage report, and error messages are emitted through the `logging` module to STDOUT. Progress bars (tqdm and angr's built-in exploration progress bar) are emitted to STDERR and can be disabled with the `--no-progress` flag (milestone log lines are still printed).
@@ -144,6 +144,8 @@ In `symbolic` mode the report additionally carries a `seeds` section:
 ```
 A console **`=== Socket Reachability Report ===`** block is printed in the style of the coverage report: entry functions with their read call sites, per-function `REACHED`/`UNREACHABLE` lines, totals, and the report path. In `symbolic` mode each reachable-function line is annotated with the seed file(s) that reached it (or "no seed" when none was found within the budget), and the seed count and manifest path are reported.
 
+Every run ends with a summary line on stdout: in `reachability` mode `Analysis complete: <N> functions reachable, report written to <dir> (in <X.X>s)`, and in `symbolic` mode `Analysis complete: <N> targets reached, <N> seeds written to <dir> (in <X.X>s)`. When no socket entry functions are found (no calls to the configured `read_syms`) a warning is printed and the report is empty.
+
 In `symbolic` mode the tool also writes:
 - **`socket_seed_NNNN.bin`** — one raw file per deduplicated found path, containing the concrete socket stream (the per-state socket reads concatenated in program order). A function may have more than one seed (one per distinct path that reached it); paths that reach no target are not included. Feed these to a network-aware fuzzer (e.g. boofuzz/AFLNet) or replay them over the socket.
 - **`manifest.json`** — gains a **`socket_seeds`** section alongside the existing `binary`/`seed_layout`/`seeds` contract, mapping each `socket_seed_NNNN.bin` to its `function`, `target`, `socket_bytes` (hex), and `path_length`.
@@ -151,7 +153,7 @@ In `symbolic` mode the tool also writes:
 In `reachability` mode no seed files or manifest are written (the pass is static-only).
 
 ### Worked Example
-A single-connection TCP server that accepts one connection, performs a single `recv`, and dispatches on the first received byte to `handle_alpha`/`handle_beta`/`handle_gamma` (with a fourth function, `not_reachable`, that is never called from any socket path). Build the committed fixture first:
+A single-connection TCP server that accepts one connection, performs a single `recv`, and dispatches on the first received byte to `handle_alpha`/`handle_beta`/`handle_gamma` (with a fourth function, `not_reachable`, that is never called from any socket path). Build the fixture first:
 ```
 gcc -O0 -o socket_server tests/fixtures/socket_server.c
 ```
@@ -249,6 +251,8 @@ In `symbolic` mode the report additionally carries a `seeds` section:
 ```
 A console **`=== Shared Library Report ===`** block is printed in the style of the coverage report: each export with the number of functions reachable from it, per-function `UNREACHABLE` lines, totals, and the report path. In `symbolic` mode the seed count and manifest path are also reported.
 
+Every run ends with a summary line on stdout: in `reachability` mode `Analysis complete: <N> functions reachable, report written to <dir> (in <X.X>s)`, and in `symbolic` mode `Analysis complete: <N> targets reached, <N> seeds written to <dir> (in <X.X>s)`. In `symbolic` mode a per-export progress line (`Exploring export <i>/<N>: <name> @ 0x<addr>`) is printed before each export is explored.
+
 In `symbolic` mode the tool also writes:
 - **`seed_NNNN.bin`** — one raw file per deduplicated found path, containing the concrete argument bytes (`arg0 || arg1 || ... || argN-1`, each argument `arg_size` bytes). Feed these to a fuzzer as the initial argument values for the export under test.
 - **`manifest.json`** — carries a **`seeds`** section alongside the `binary`/`seed_layout` contract, where `seed_layout` is `arg0 || arg1 || ... || argN-1` and each seed maps to its `export`, `export_addr`, `target`, `argv` (hex, one entry per argument), `seed` (full hex), and `path_length`.
@@ -318,7 +322,9 @@ On success the tool writes:
 - **`path_seed_0000.bin`** — the concrete input (resolved argv bytes followed by consumed stdin bytes) that drives the program from start to end.
 - **`path_manifest.json`** — a report with the binary, start/end addresses, `with_args`, `reached: true`, the reason, `path_length` (blocks), the budget, and the hex `argv_bytes` / `stdin_bytes` / `seed_bytes`.
 
-When no path exists (statically unreachable, or no input found within the budget), `path_manifest.json` is written with `reached: false` and a `reason` explaining why, and the tool exits with code **`3`** (distinct from the config error `2` and the runtime error `1`). A console **`=== Path Report ===`** block summarizes the outcome.
+On success the console reports `Path found: 0x<start> -> 0x<end> (<N> blocks); seed written to <path> (in <X.X>s)`.
+
+When no path exists (statically unreachable, or no input found within the budget), `path_manifest.json` is written with `reached: false` and a `reason` explaining why, and the tool exits with code **`3`** (distinct from the config error `2` and the runtime error `1`). A console **`=== Path Report ===`** block summarizes the outcome, followed by a warning: `No path found; exiting with code 3 (see the Path Report above)`.
 
 ### Exit Codes
 | Code | Meaning |
@@ -397,7 +403,7 @@ python bincorp_generator.py --config cfg.yml --output-dir out
 **Expected output:**
 - `out/seed_NNNN.bin` — one raw seed per reached target: the resolved `argv[1]` bytes (first byte `'a'`/`'b'`/`'c'`/`'d'`) followed by the consumed stdin bytes.
 - `out/manifest.json` — a `seeds` list mapping each `file` to its `target`, `argv`, `stdin`, and `path_length` (see [Output Format](#output-format)).
-- A `=== Coverage Report ===` block on stdout: targets discovered/explored/reached/missed, one `[REACHED]`/`[MISSED]` line per target, and the seeds directory and manifest paths.
+- A `=== Coverage Report ===` block on stdout: targets discovered/explored/reached/missed, the seed count and total seed bytes, the elapsed time, one `[REACHED]`/`[MISSED]` line per target, and the seeds directory and manifest paths. The run ends with `Analysis complete: <N> targets reached, <N> seeds written to <dir> (in <X.X>s)`.
 
 ### 2. Socket symbolic mode on `socket_server`
 **Purpose:** model a TCP server's socket I/O and generate concrete socket-byte seeds that drive the program into each socket-reachable function. `socket_server` accepts one connection, performs a single `recv`, and dispatches on the first received byte to `handle_alpha`/`handle_beta`/`handle_gamma` (`not_reachable` is never called from any socket path).
@@ -432,7 +438,7 @@ python bincorp_generator.py --config cfg.yml --output-dir out
 - `out/socket_report.json` — `socket_entry_functions` (`main`, with its `recv` call site), `reachable_functions` (`handle_alpha`/`handle_beta`/`handle_gamma`), `not_reachable_functions` (`not_reachable`), a `coverage` summary, and a `seeds` section mapping each handler to its seed file.
 - `out/socket_seed_NNNN.bin` — one concrete socket input per reachable entry function (one per handler; e.g. first byte `0x61`/`0x62`/`0x63` for the `handle_alpha`/`handle_beta`/`handle_gamma` handlers).
 - `out/manifest.json` — a `socket_seeds` section referencing the seed files.
-- A `=== Socket Reachability Report ===` block on stdout.
+- A `=== Socket Reachability Report ===` block on stdout, followed by the `Analysis complete: ... (in <X.X>s)` summary line.
 
 ### 3. Shared-library symbolic mode on `libtest.so`
 **Purpose:** analyze a shared object's exported API and generate concrete argument seeds that drive each export into every reachable path. `libtest.so` exports `add`, `classify`, `dispatch`, `uses_helper`, and `orphan`.
@@ -468,7 +474,7 @@ python bincorp_generator.py --config cfg.yml --output-dir out
 - `out/sharedlib_report.json` — `export_functions` (the five exports), `reachable_functions` (the six of the library's own functions, including the static `internal_helper` reached via `uses_helper`), `not_reachable_functions` (e.g. compiler-emitted runtime plumbing), a `coverage` summary, and a `seeds` section.
 - `out/seed_NNNN.bin` — one argument seed per reached path (`arg0 || arg1 || ...`, each argument `arg_size` bytes).
 - `out/manifest.json` — a `seeds` section mapping each seed file to its `export`, `export_addr`, `target`, `argv`, `seed`, and `path_length`.
-- A `=== Shared Library Report ===` block on stdout.
+- A `=== Shared Library Report ===` block on stdout, followed by the `Analysis complete: ... (in <X.X>s)` summary line.
 
 ### 4. Path generation (start → end) on `branch_prog`
 **Purpose:** produce the concrete input that drives the program from a start address to an end address — or clearly report that no such path exists.
@@ -506,9 +512,11 @@ python bincorp_generator.py --config cfg.yml --output-dir out
 **Expected output — reachable case** (entry → `path_one`), exit code `0`:
 - `out/path_seed_0000.bin` — the concrete input (an `argv[1]` whose first byte is `'a'`, selecting `path_one`).
 - `out/path_manifest.json` — `reached: true`, `reason: "reachable"`, plus `start`, `end`, `seed_path`, `path_length`, and the hex `argv_bytes`/`stdin_bytes`/`seed_bytes`.
+- A console `Path found: 0x<start> -> 0x<end> (<N> blocks); seed written to <path> (in <X.X>s)` line.
 
 **Expected output — not-possible case** (e.g. `path_one` → `path_two`, two siblings that share no control-flow path), exit code `3`:
 - `out/path_manifest.json` — `reached: false` with a `reason` (e.g. "no control-flow path"); no seed file is written.
+- A console `=== Path Report ===` block followed by the warning `No path found; exiting with code 3 (see the Path Report above)`.
 
 ### 5. CLI overrides and config precedence
 **Purpose:** demonstrate the **CLI > config > default** precedence rule. Any CLI flag that has a config-file equivalent overrides the config value; the config value overrides the built-in default.
@@ -588,6 +596,8 @@ Targets explored    : <targets after the max_offsets cap>
 Targets reached     : <targets with at least one found path>
 Targets missed      : <targets with no found path>
 Seeds written       : <number of seed files>
+Total seed bytes    : <total bytes across all seed files>
+Elapsed             : <wall-clock seconds for the run>
   [REACHED] 0x401159
   [MISSED] 0x401204
   ...
