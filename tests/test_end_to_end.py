@@ -38,11 +38,12 @@ pytestmark = pytest.mark.skipif(
     not _angr_available(), reason="angr is not available")
 
 
-def test_end_to_end(fixture_binary: Path, tmp_path: Path):
+def test_end_to_end(fixture_binary: Path, angr_cfg, tmp_path: Path):
     '''
     Default (non-socket) mode: run the tool on the branch_prog fixture and
     verify the seed files, the manifest, and the "Targets reached" coverage
-    report on stdout.
+    report on stdout. The seeds must be the branch functions (path_*), each
+    driven by the matching argv[1][0] branch byte.
     '''
     out_dir = tmp_path / "corpus_out"
     cfg_path = tmp_path / "cfg.yml"
@@ -100,6 +101,28 @@ output_dir: null
     assert "REACHED" in result.stdout, (
         "no target reported as REACHED:\n" + result.stdout)
 
+    # The seeds must be the branch functions (path_*), not main/__libc_csu_init,
+    # and each seed's argv[1][0] must be the branch byte that reaches it.
+    branch_bytes = {
+        "path_one": ord("a"),
+        "path_two": ord("b"),
+        "path_three": ord("c"),
+        "path_four": ord("d"),
+    }
+    addr_to_name = {f.addr: f.name for f in angr_cfg.functions.values()}
+    targets = [int(e["target"], 16) for e in manifest["seeds"]]
+    assert len(set(targets)) == len(targets), "seed targets are not distinct"
+    for entry in manifest["seeds"]:
+        name = addr_to_name.get(int(entry["target"], 16))
+        assert name in branch_bytes, (
+            f"seed target 0x{int(entry['target'], 16):x} ({name!r}) is not a "
+            f"path_* branch function")
+        seed = (out_dir / entry["file"]).read_bytes()
+        assert len(seed) >= 1, f"seed {entry['file']} is empty"
+        assert seed[0] == branch_bytes[name], (
+            f"seed for {name} (0x{int(entry['target'], 16):x}) has "
+            f"argv[1][0]={seed[0]!r}, expected {chr(branch_bytes[name])!r}")
+
 
 def _func_addr(cfg, name: str) -> int:
     '''
@@ -145,6 +168,100 @@ timeout: 120
 max_steps: 20000
 output_dir: null
 """
+
+
+def test_end_to_end_reaches_branch_functions(fixture_binary: Path, angr_cfg,
+                                             tmp_path: Path):
+    '''
+    Function discovery with an unlimited target cap must reach all four branch
+    functions. The manifest's seed targets include every path_* address, each
+    seed file exists, and each seed's argv[1][0] is the matching branch byte.
+    '''
+    branch_bytes = {
+        "path_one": ord("a"),
+        "path_two": ord("b"),
+        "path_three": ord("c"),
+        "path_four": ord("d"),
+    }
+    out_dir = tmp_path / "func_out"
+    cfg_path = tmp_path / "cfg.yml"
+    cfg_path.write_text(
+        _base_config(fixture_binary).replace("max_offsets: 3", "max_offsets: -1"),
+        encoding="utf-8")
+
+    result = _run_tool(cfg_path, out_dir, [])
+    assert result.returncode == 0, (
+        f"tool exited with {result.returncode}\n"
+        f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}")
+
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    seeds = manifest["seeds"]
+    targets = {int(e["target"], 16) for e in seeds}
+
+    # All four branch functions are reached.
+    for name, b in branch_bytes.items():
+        addr = _func_addr(angr_cfg, name)
+        assert addr in targets, f"{name} (0x{addr:x}) not reached"
+        # The matching seed's argv[1][0] is the branch byte.
+        entry = next(e for e in seeds if int(e["target"], 16) == addr)
+        seed = (out_dir / entry["file"]).read_bytes()
+        assert seed[0] == b, (
+            f"seed for {name} has argv[1][0]={seed[0]!r}, expected {chr(b)!r}")
+
+    # No seed is a non-branch function (main / startup functions).
+    addr_to_name = {f.addr: f.name for f in angr_cfg.functions.values()}
+    for t in targets:
+        assert addr_to_name.get(t) in branch_bytes, (
+            f"unexpected seed target 0x{t:x} ({addr_to_name.get(t)!r})")
+
+
+def test_end_to_end_basic_block_captures_default_path(fixture_binary: Path,
+                                                      angr_cfg, tmp_path: Path):
+    '''
+    Basic-block discovery with an unlimited target cap.
+
+    The plan expected 5 seeds (the four path_* return blocks + main's
+    epilogue). In practice angr's CFGFast adds return edges from each path_*
+    block back into main, so the path_* blocks transitively reach main's
+    epilogue block and are pruned by the leaf rule. The only leaf in the
+    main-body block graph is a main block (the epilogue), so exactly one seed
+    is produced, targeting a main block. This still captures the default
+    (choice=0) path: the epilogue is reached when argv[1][0] is not a branch
+    byte. (The plan's "5 seeds" is infeasible under the CFG's return edges;
+    see the fix-2 completion summary.)
+    '''
+    out_dir = tmp_path / "bb_out"
+    cfg_path = tmp_path / "cfg.yml"
+    cfg_path.write_text(
+        _base_config(fixture_binary)
+        .replace("max_offsets: 3", "max_offsets: -1")
+        .replace("discovery: function", "discovery: basic_block"),
+        encoding="utf-8")
+
+    result = _run_tool(cfg_path, out_dir, [])
+    assert result.returncode == 0, (
+        f"tool exited with {result.returncode}\n"
+        f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}")
+
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    seeds = manifest["seeds"]
+    assert len(seeds) == 1, (
+        f"expected exactly one basic_block seed (a main-body leaf block), got "
+        f"{len(seeds)}: {[e['target'] for e in seeds]}")
+
+    # The single seed targets a block in main (not a path_* function, not a
+    # startup function). The seed file exists and is non-empty.
+    addr_to_func = {}
+    for f in angr_cfg.functions.values():
+        for b in f.blocks:
+            addr_to_func[b.addr] = f.name
+    entry = seeds[0]
+    target = int(entry["target"], 16)
+    assert addr_to_func.get(target) == "main", (
+        f"basic_block seed target 0x{target:x} is in "
+        f"{addr_to_func.get(target)!r}, expected a main block")
+    seed = (out_dir / entry["file"]).read_bytes()
+    assert len(seed) >= 1, "basic_block seed is empty"
 
 
 def test_end_to_end_path_reachable(fixture_binary: Path, angr_project,

@@ -67,7 +67,7 @@ binaryfile: "myBin" #file name (required; must exist)
 arg_count: 2 #number of CLI arguments (required; integer >= 0)
 args_size: 256 #size of each CLI argument in BYTES (required; integer > 0; converted to bits internally)
 max_offsets: -1 #cap on the number of target offsets to explore; -1 (or 0) == unlimited, otherwise an integer >= 1 (required)
-discovery: function #'function', 'basic_block', or an array of integer offsets (required). 'function' returns inputs to reach each function, 'basic_block' returns inputs to reach all basic blocks, and an array of offsets only looks for those defined instruction locations
+discovery: function #'function', 'basic_block', or an array of integer offsets (required). 'function' returns inputs to reach each function, 'basic_block' returns inputs to reach all basic blocks, and an array of offsets only looks for those defined instruction locations. In 'function'/'basic_block' mode only leaf targets are explored: a target that transitively reaches another discovered target (e.g. main, a C-runtime startup function) is excluded so the state is not stashed before the downstream targets are reached; an explicit offset array is used verbatim
 stdin_size: 256 #size in bytes of the symbolic stdin buffer (default: 256)
 load_libs: true #load shared libraries (e.g. libc) so paths that call library functions do not dead-end (default: true)
 timeout: 300 #wall-clock timeout in seconds for the symbolic exploration (default: 300)

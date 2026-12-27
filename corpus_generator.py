@@ -175,6 +175,152 @@ def find_function_offsets(project, cfg=None) -> list[int]:
     return offsets
 
 
+def _leaf_targets(offsets, cfg, project, discovery) -> list[int]:
+    '''
+    Returns the subset of `offsets` that are safe `find` targets: "leaf"
+    targets (ones that do not transitively reach any other target) restricted
+    to the program's main body (the code reachable from `main`).
+
+    angr's `explore` stashes a state the moment its PC hits ANY `find` target
+    and does not continue stepping from the stashed state. If a target lies on
+    a path to another target (an "ancestor"), the state is stashed at the
+    ancestor before the downstream (leaf) targets are reached, leaving the
+    leaves uncovered. Pruning keeps only the leaves, which are safe places to
+    stop.
+
+    Targets are additionally restricted to the main body (the
+    functions/blocks reachable from `main`). The C runtime's startup functions
+    (`_init`, `frame_dummy`, `__libc_csu_init`, ...) run before `main` and are
+    *siblings* of `main` (reached via the `__libc_start_main` simprocedure),
+    not ancestors, so leaf-pruning alone would keep them; they must be excluded
+    or the state is stashed at a startup function before `main` (and the branch
+    functions) are ever reached.
+
+    For `discovery == "function"`, reachability is over the function-level call
+    graph (CFG `Ijk_Call` edges, PLT stubs resolved to their real target,
+    self-edges ignored). For `discovery == "basic_block"`, reachability is over
+    the CFG block graph.
+
+    If `main` is absent from the CFG (or has no blocks), the main-body
+    restriction is skipped and only leaf-pruning is applied.
+
+    `offsets` must already have the entry address excluded (done upstream by
+    `_select_targets`). The result preserves the order of `offsets`.
+    '''
+    target_set = set(offsets)
+
+    # Map every block address to the function that owns it (all functions,
+    # including PLT stubs, so call edges resolve fully).
+    block_to_func = {}
+    for func in cfg.functions.values():
+        for block in func.blocks:
+            block_to_func[block.addr] = func
+
+    # Resolve a PLT stub to the real function it jumps to: the function that
+    # owns the (single) non-call successor block of the stub's entry block.
+    plt_target: dict[int, int] = {}
+    for func in cfg.functions.values():
+        if not func.is_plt:
+            continue
+        blocks = list(func.blocks)
+        entry_block = blocks[0].addr if blocks else func.addr
+        for u, v, data in cfg.graph.edges(data=True):
+            if u.addr != entry_block:
+                continue
+            if not isinstance(data, dict) or data.get("jumpkind") == "Ijk_Call":
+                continue
+            target = block_to_func.get(v.addr)
+            if target is not None and not target.is_plt:
+                plt_target[func.addr] = target.addr
+                break
+
+    # Full function-level call graph (all functions, PLT resolved):
+    # caller addr -> set of callee addrs.
+    full_calls: dict[int, set[int]] = {}
+    for u, v, data in cfg.graph.edges(data=True):
+        if not isinstance(data, dict) or data.get("jumpkind") != "Ijk_Call":
+            continue
+        caller = block_to_func.get(u.addr)
+        callee = block_to_func.get(v.addr)
+        if caller is None or callee is None:
+            continue
+        callee_addr = plt_target.get(callee.addr, callee.addr) if callee.is_plt else callee.addr
+        full_calls.setdefault(caller.addr, set()).add(callee_addr)
+
+    def _reachable(starts, graph):
+        out, stack, seen = set(), list(starts), set()
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            out.add(cur)
+            for nxt in graph.get(cur, ()):
+                if nxt not in seen:
+                    stack.append(nxt)
+        return out
+
+    # Main body: the functions/blocks reachable from `main`. Left as None when
+    # the restriction cannot be applied (no `main`, or `main` has no blocks),
+    # in which case all targets remain candidates.
+    main_funcs = None
+    main_blocks = None
+    main = cfg.functions.get("main")
+    if main is not None:
+        main_funcs = _reachable([main.addr], full_calls)
+        entry_blocks = [b.addr for b in main.blocks]
+        if entry_blocks:
+            succ = {b.addr: [s.addr for s in cfg.graph.successors(b)]
+                    for b in cfg.graph.nodes}
+            main_blocks = _reachable(entry_blocks, succ)
+
+    if discovery == "function":
+        candidates = [a for a in target_set if a in main_funcs] if main_funcs else list(target_set)
+        cand_set = set(candidates)
+        # Call graph restricted to the candidates.
+        calls = {a: set() for a in cand_set}
+        for caller, callees in full_calls.items():
+            if caller in cand_set:
+                for callee in callees:
+                    if callee in cand_set and callee != caller:
+                        calls[caller].add(callee)
+        # Prune any candidate that transitively reaches another candidate.
+        pruned = set()
+        for a in cand_set:
+            for b in _reachable([a], calls):
+                if b != a:
+                    pruned.add(a)
+                    break
+        kept = cand_set - pruned
+    else:
+        candidates = [a for a in target_set if a in main_blocks] if main_blocks else list(target_set)
+        cand_set = set(candidates)
+        addr_to_block = {b.addr: b for b in cfg.graph.nodes}
+        # Prune any candidate that can reach another candidate (forward BFS).
+        pruned = set()
+        for a in cand_set:
+            start = addr_to_block.get(a)
+            if start is None:
+                continue
+            stack, seen, hit = [start], {a}, False
+            while stack and not hit:
+                cur = stack.pop()
+                for s in cfg.graph.successors(cur):
+                    sa = s.addr
+                    if sa in seen:
+                        continue
+                    seen.add(sa)
+                    if sa in cand_set and sa != a:
+                        hit = True
+                        break
+                    stack.append(s)
+            if hit:
+                pruned.add(a)
+        kept = cand_set - pruned
+
+    return [o for o in offsets if o in kept]
+
+
 class ArgumentDetails():
     '''
     Class to represent a single CLI argument for corpus generation
@@ -363,10 +509,64 @@ class CorpusGenerator():
 
     def _select_targets(self) -> list[int]:
         '''
-        Applies the max_offsets cap (a true cap: -1 or 0 means unlimited) and
-        returns a deterministic list of target addresses.
+        Finalizes the list of target addresses for the standard pipeline:
+        drops the binary's entry address, prunes ancestor targets (see below),
+        and then applies the max_offsets cap (a true cap: -1 or 0 means
+        unlimited). Returns a deterministic list.
+
+        The entry address is excluded because the exploration's entry state
+        starts there: angr's explore technique would stash it as "found" with
+        block_count 0 before any instruction executes, terminating the run and
+        yielding a single garbage seed. This mirrors the socket pipeline, which
+        excludes its entry functions from find targets.
+
+        For `discovery == "function"` and `discovery == "basic_block"`,
+        targets are then reduced via `_leaf_targets` to the safe "leaf"
+        targets in the program's main body: a target that transitively reaches
+        another discovered target is excluded (angr's `explore` stashes a
+        state the moment it hits ANY find target and does not continue from it,
+        so an ancestor target would be stashed before the downstream leaf
+        targets are ever reached), and targets outside the main body (the
+        functions/blocks reachable from `main`) are excluded (the C runtime's
+        startup functions run before `main` and would otherwise stash the state
+        first). `discovery` given as an explicit list of offsets is NOT pruned:
+        the user's targets are used verbatim (only the entry address is still
+        excluded).
+
+        Known limitation: two mutually-recursive target functions are both
+        pruned (neither is a leaf). This is rare; list-of-offsets mode
+        remains the escape hatch for forcing specific targets.
         '''
         offsets = self.offsets
+        # Exclude the entry address before capping so the cap counts only
+        # explorable targets. `project` may be absent on bare instances used
+        # by unit tests, so guard the access.
+        project = getattr(self, "project", None)
+        entry_addr = getattr(project, "entry", None) if project else None
+        if entry_addr is not None:
+            filtered = [o for o in offsets if o != entry_addr]
+            if len(filtered) < len(offsets):
+                logger.info(
+                    "Excluded entry address 0x%x from find targets "
+                    "(%d -> %d targets); the entry state starts there and "
+                    "would otherwise be stashed as found before any "
+                    "instruction executes",
+                    entry_addr, len(offsets), len(filtered))
+            offsets = filtered
+        # Prune ancestor targets (function/basic_block discovery only). The
+        # `cfg is not None` guard keeps bare unit-test instances (no angr
+        # project/CFG) working: pruning is a no-op there.
+        cfg = getattr(self, "cfg", None)
+        if cfg is not None and self.discovery in ("function", "basic_block"):
+            pruned = _leaf_targets(offsets, cfg, project, self.discovery)
+            if len(pruned) < len(offsets):
+                logger.info(
+                    "Excluded %d target(s) that are not safe find targets "
+                    "(they transitively reach another target, or they lie "
+                    "outside the main body reachable from main; a state would "
+                    "be stashed before the downstream targets are reached)",
+                    len(offsets) - len(pruned))
+            offsets = pruned
         if self.max_offsets is not None and self.max_offsets > 0:
             count = min(len(offsets), self.max_offsets)
             if count < len(offsets):

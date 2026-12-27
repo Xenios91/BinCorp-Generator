@@ -368,6 +368,47 @@ def test_select_targets_cap_larger_than_offsets():
     assert gen._select_targets() == [1, 2]
 
 
+def test_select_targets_excludes_entry_address(branch_generator):
+    '''
+    The binary's entry address is excluded from the standard pipeline's find
+    targets. The entry state starts at the entry address, so angr would stash
+    it as "found" with block_count 0 before any instruction executes,
+    terminating the run and yielding a single garbage seed. Because the entry
+    is a CFG function / basic block in the main binary, it is present in the
+    discovered offsets but must be dropped by `_select_targets`.
+    '''
+    gen = branch_generator
+    entry = gen.project.entry
+    # Precondition: the entry address is discovered as a target (it is a CFG
+    # function and a basic block in the main binary).
+    assert entry in gen.offsets, (
+        f"entry address 0x{entry:x} not in discovered offsets; the "
+        "precondition for the entry-exclusion fix does not hold")
+    targets = gen._select_targets()
+    assert entry not in targets, (
+        f"entry address 0x{entry:x} must not be a find target")
+    assert all(isinstance(t, int) for t in targets)
+    assert all(t in gen.offsets for t in targets)
+
+
+def test_select_targets_keeps_only_leaf_functions(branch_generator):
+    '''
+    In function-discovery mode the find targets must be exactly the leaf
+    functions of the main body: the four branch functions. `main` (which calls
+    them) and the C-runtime startup functions (which run before `main`) are
+    not safe find targets and must be pruned.
+    '''
+    gen = branch_generator
+    targets = set(gen._select_targets())
+    for name in ("path_one", "path_two", "path_three", "path_four"):
+        addr = next(f.addr for f in gen.cfg.functions.values() if f.name == name)
+        assert addr in targets, f"{name} missing from {targets}"
+    for name in ("main", "__libc_csu_init"):
+        addr = next((f.addr for f in gen.cfg.functions.values() if f.name == name), None)
+        if addr is not None:
+            assert addr not in targets, f"{name} must be pruned from find targets"
+
+
 # ---------------------------------------------------------------------------
 # _consumed_stdin
 # ---------------------------------------------------------------------------
@@ -742,6 +783,21 @@ def test_generate_corpus_non_socket(fixture_binary, tmp_path):
     # The generator's internal state was populated by the run
     assert len(gen.arg_list) == 2  # filename + one argument
     assert len(gen._targets) == 3
+    # The targets must be the branch functions (path_*), not `main` or the
+    # C-runtime startup functions. With max_offsets=3 the first three path_*
+    # functions (in CFG order) are kept.
+    path_addrs = {
+        f.addr for f in gen.cfg.functions.values()
+        if f.name in ("path_one", "path_two", "path_three", "path_four")
+    }
+    assert len(path_addrs) == 4, "expected all four path_* functions in the CFG"
+    assert set(gen._targets) <= path_addrs, (
+        f"targets {[hex(t) for t in gen._targets]} are not all path_* functions "
+        f"(path_* = {sorted(hex(a) for a in path_addrs)})")
+    for name in ("main", "__libc_csu_init"):
+        addr = next((f.addr for f in gen.cfg.functions.values() if f.name == name), None)
+        if addr is not None:
+            assert addr not in gen._targets, f"{name} must not be a find target"
 
 
 def test_generate_corpus_socket_reachability_mode(socket_generator, tmp_path):
