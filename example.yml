@@ -16,7 +16,7 @@ binaryfile: "tests/fixtures/branch_prog" #file name of the binary to analyze (mu
 arg_count: 1 #number of CLI arguments
 args_size: 4 #byte size of each CLI argument (in bytes; converted to bits internally)
 max_offsets: -1 #cap on the number of target offsets to explore; -1 (or 0) == unlimited
-discovery: function #an array of offsets, 'function' or 'basic_block'. 'function' returns inputs to reach each function, 'basic_block' returns inputs to reach all basic blocks, and an array of offsets only looks for those defined instruction locations. In 'function'/'basic_block' mode only leaf targets are explored: a target that transitively reaches another discovered target is excluded (the state would be stashed before the downstream targets are reached); an explicit offset array is used verbatim
+discovery: function #an array of offsets, 'function' or 'basic_block'. 'function' returns inputs to reach each function, 'basic_block' returns inputs to reach all basic blocks, and an array of offsets only looks for those defined instruction locations
 stdin_size: 16 #byte size of the symbolic stdin buffer
 load_libs: false #load shared libraries (e.g. libc) so paths that call library functions do not dead-end (default: true); false keeps the analysis to the binary's own code
 timeout: 120 #wall-clock timeout in seconds for the symbolic exploration

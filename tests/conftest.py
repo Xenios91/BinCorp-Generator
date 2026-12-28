@@ -20,6 +20,8 @@ SOCKET_FIXTURE_BINARY = FIXTURES_DIR / "socket_server"
 SHARED_LIB_FIXTURE_SOURCE = FIXTURES_DIR / "libtest.c"
 SHARED_LIB_FIXTURE_BINARY = FIXTURES_DIR / "libtest.so"
 SHARED_LIB_PE_FIXTURE = FIXTURES_DIR / "testlib.dll"
+COMPLEX_FIXTURE_SOURCE = FIXTURES_DIR / "complex_paths.c"
+COMPLEX_FIXTURE_BINARY = FIXTURES_DIR / "complex_paths"
 
 
 def _angr_available() -> bool:
@@ -140,6 +142,52 @@ def socket_cfg(socket_project):
     Shared CFGFast analysis for the socket server project.
     '''
     cfg = socket_project.analyses.CFGFast()
+    cfg.normalize()
+    return cfg
+
+
+@pytest.fixture(scope="session")
+def complex_paths_binary() -> Path:
+    '''
+    Builds tests/fixtures/complex_paths.c once per session with `gcc -O0`
+    (optimization must stay off so the 12 leaf functions are not inlined into
+    main). Returns the path to the compiled binary. Skips when gcc is missing
+    or the build fails.
+    '''
+    _require_gcc()
+
+    if not COMPLEX_FIXTURE_SOURCE.is_file():
+        pytest.skip(f"fixture source not found: {COMPLEX_FIXTURE_SOURCE}")
+
+    build_cmd = ["gcc", "-O0", "-o", str(COMPLEX_FIXTURE_BINARY), str(COMPLEX_FIXTURE_SOURCE)]
+    result = subprocess.run(
+        build_cmd, capture_output=True, text=True, cwd=str(REPO_ROOT))
+    if result.returncode != 0:
+        pytest.skip(f"failed to build complex_paths fixture binary:\n{result.stderr}")
+
+    return COMPLEX_FIXTURE_BINARY
+
+
+@pytest.fixture(scope="session")
+def complex_paths_project(complex_paths_binary) -> "object":
+    '''
+    Loads the complex_paths fixture into a single shared angr Project
+    (session scope) so CFG analysis is only done once. Skips when angr is
+    unavailable.
+    '''
+    _require_angr()
+    import angr
+
+    project = angr.Project(str(complex_paths_binary), auto_load_libs=False)
+    return project
+
+
+@pytest.fixture(scope="session")
+def complex_paths_cfg(complex_paths_project):
+    '''
+    Shared CFGFast analysis for the complex_paths project.
+    '''
+    cfg = complex_paths_project.analyses.CFGFast()
     cfg.normalize()
     return cfg
 

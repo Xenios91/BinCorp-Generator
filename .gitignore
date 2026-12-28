@@ -10,5 +10,6 @@ tests/fixtures/*.o
 tests/fixtures/*_corpus/
 tests/fixtures/branch_prog
 tests/fixtures/socket_server
+tests/fixtures/complex_paths
 .coverage
 .ruff_cache/
