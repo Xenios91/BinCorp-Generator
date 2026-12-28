@@ -43,6 +43,7 @@ from corpus_generator import (  # noqa: E402
     CorpusGenerator,
     StepLimiter,
     Timer,
+    default_cores,
 )
 from sharedlib_analysis import (  # noqa: E402
     ExportFunction,
@@ -108,6 +109,9 @@ def _bare(**attrs) -> CorpusGenerator:
     '''
     gen = object.__new__(CorpusGenerator)
     attrs.setdefault("show_progress", True)
+    # cores=1 keeps the seed-extraction helpers serial so the tests exercise
+    # the plain-comprehension path (the real default is set in __init__).
+    attrs.setdefault("cores", 1)
     for key, value in attrs.items():
         setattr(gen, key, value)
     return gen
@@ -201,6 +205,41 @@ def _fake_simgr(states):
     the given states.
     '''
     return SimpleNamespace(stashes={"found": list(states)})
+
+
+class _RecordingExecutor:
+    '''
+    Stand-in for `concurrent.futures.ThreadPoolExecutor` that records the
+    `max_workers` it was constructed with and applies `func` to each item
+    serially in order. Lets tests assert the worker count without spawning
+    real threads.
+    '''
+
+    last_max_workers = None
+
+    def __init__(self, max_workers=None):
+        self.max_workers = max_workers
+        _RecordingExecutor.last_max_workers = max_workers
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def map(self, func, items):
+        return [func(item) for item in items]
+
+
+@pytest.fixture(autouse=True)
+def _reset_recording_executor():
+    '''
+    Resets the shared `last_max_workers` sentinel before each test so the
+    "serial path never spawns a pool" assertions are not polluted by a value
+    recorded by a previous test.
+    '''
+    _RecordingExecutor.last_max_workers = None
+    yield
 
 
 # ---------------------------------------------------------------------------
@@ -590,6 +629,82 @@ def test_extract_seeds_deduplicates():
     seeds = gen._extract_seeds(_fake_simgr(states))
     assert len(seeds) == 1
     assert seeds[0]["target"] == 0x100
+
+
+# ---------------------------------------------------------------------------
+# default_cores / cores / _parallel_map
+# ---------------------------------------------------------------------------
+
+def test_default_cores_from_cpu_count(monkeypatch):
+    '''default_cores() is os.cpu_count() + 1.'''
+    monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: 8)
+    assert default_cores() == 9
+
+
+def test_default_cores_fallback_when_cpu_count_none(monkeypatch):
+    '''default_cores() falls back to 2 when os.cpu_count() is None.'''
+    monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: None)
+    assert default_cores() == 2
+
+
+def test_default_cores_fallback_when_cpu_count_zero(monkeypatch):
+    '''default_cores() falls back to 2 when os.cpu_count() reports 0.'''
+    monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: 0)
+    assert default_cores() == 2
+
+
+def test_init_cores_default(monkeypatch, fixture_binary):
+    '''Omitting cores resolves to the platform default (cpu_count + 1).'''
+    monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: 8)
+    gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
+                          discovery=[0x401000], load_libs=False)
+    assert gen.cores == 9
+
+
+def test_init_cores_explicit(fixture_binary):
+    '''An explicit cores value is used verbatim.'''
+    gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
+                          discovery=[0x401000], load_libs=False, cores=3)
+    assert gen.cores == 3
+
+
+def test_parallel_map_sizes_pool_to_cores(monkeypatch):
+    '''_parallel_map builds a pool with max_workers == self.cores.'''
+    gen = _bare(cores=4)
+    monkeypatch.setattr("corpus_generator.ThreadPoolExecutor", _RecordingExecutor)
+    assert gen._parallel_map(lambda x: x * 2, [1, 2, 3]) == [2, 4, 6]
+    assert _RecordingExecutor.last_max_workers == 4
+
+
+def test_parallel_map_serial_when_cores_one():
+    '''cores <= 1 degrades to a serial comprehension (no pool).'''
+    gen = _bare(cores=1)
+    assert gen._parallel_map(lambda x: x * 2, [1, 2, 3]) == [2, 4, 6]
+    assert _RecordingExecutor.last_max_workers is None
+
+
+def test_parallel_map_serial_when_empty():
+    '''An empty item list never spawns a pool.'''
+    gen = _bare(cores=4)
+    assert gen._parallel_map(lambda x: x, []) == []
+    assert _RecordingExecutor.last_max_workers is None
+
+
+def test_extract_seeds_uses_cores_pool(monkeypatch):
+    '''_extract_seeds parallelizes the per-state work across self.cores.'''
+    gen = _bare(arg_list=["prog", b"aa"], num_finds=None, cores=3)
+    monkeypatch.setattr("corpus_generator.ThreadPoolExecutor", _RecordingExecutor)
+    # Distinct stdin bytes keep the two seeds distinct (dedup is on the
+    # resolved seed bytes, which here come from the shared arg_list).
+    states = [_FakeFoundState(0x100, [b"aa"], b"in1"),
+              _FakeFoundState(0x200, [b"aa"], b"in2")]
+    seeds = gen._extract_seeds(_fake_simgr(states))
+    assert len(seeds) == 2
+    assert seeds[0]["target"] == 0x100
+    assert seeds[0]["stdin"] == b"in1"
+    assert seeds[1]["target"] == 0x200
+    assert seeds[1]["stdin"] == b"in2"
+    assert _RecordingExecutor.last_max_workers == 3
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,7 @@ from typing import Optional
 
 import yaml
 
-from corpus_generator import ArgumentDetails, CorpusGenerator
+from corpus_generator import ArgumentDetails, CorpusGenerator, default_cores
 from path_analysis import PathConfig
 from sharedlib_analysis import SharedLibConfig
 from socket_analysis import SocketConfig
@@ -64,6 +64,10 @@ def get_args():
     parser.add_argument(
         '--num-finds', required=False, type=int, default=None,
         help='Cap on how many found paths to extract seeds from (default: all found paths)')
+    parser.add_argument(
+        '--cores', required=False, type=int, default=None,
+        help='Number of CPU cores/workers to use for parallel seed extraction '
+             '(default: os.cpu_count() + 1, or 2 when os.cpu_count() is unavailable)')
     parser.add_argument(
         '--socket', required=False, action='store_true',
         help='Enable socket-based analysis (equivalent to `socket: true` in the config)')
@@ -566,6 +570,15 @@ def _run(args: argparse.Namespace) -> int:
                          "got %r", flag, value)
             return EXIT_CONFIG_ERROR
 
+    if args.cores is not None and (not _is_int(args.cores) or args.cores < 1):
+        logger.error("--cores must be an integer >= 1, got %r", args.cores)
+        return EXIT_CONFIG_ERROR
+
+    # Number of workers for the parallel seed-extraction phase. Falls back to
+    # the platform default (os.cpu_count() + 1, or 2 when unavailable) when
+    # the flag is not given.
+    cores = args.cores if args.cores is not None else default_cores()
+
     for flag, value in (
         ("--timeout", timeout),
         ("--max-steps", max_steps),
@@ -596,6 +609,7 @@ def _run(args: argparse.Namespace) -> int:
             stdin_size=stdin_size, load_libs=load_libs,
             timeout=timeout, max_steps=max_steps, output_dir=output_dir,
             arch=args.arch, num_finds=args.num_finds,
+            cores=cores,
             socket_config=socket_config,
             sharedlib_config=sharedlib_config,
             path_config=path_config,

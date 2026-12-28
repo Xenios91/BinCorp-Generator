@@ -53,7 +53,7 @@ from bincorp_generator import (  # noqa: E402
     setup_logging,
     start,
 )
-from corpus_generator import ArgumentDetails, PathResult  # noqa: E402
+from corpus_generator import ArgumentDetails, PathResult, default_cores  # noqa: E402
 from socket_analysis import SocketConfig  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -72,7 +72,7 @@ class _FakeCorpusGenerator:
 
     def __init__(self, file, arguments, max_offsets, discovery,
                  stdin_size=256, load_libs=True, timeout=300, max_steps=100000,
-                 output_dir=None, arch=None, num_finds=None,
+                 output_dir=None, arch=None, num_finds=None, cores=None,
                  socket_config=None, sharedlib_config=None,
                  path_config=None, show_progress=True):
         '''
@@ -91,6 +91,7 @@ class _FakeCorpusGenerator:
         self.output_dir = output_dir
         self.arch = arch
         self.num_finds = num_finds
+        self.cores = cores
         self.socket_config = socket_config
         self.sharedlib_config = sharedlib_config
         self.path_config = path_config
@@ -160,6 +161,7 @@ def _args(**overrides) -> SimpleNamespace:
         stdin_size=None,
         arch=None,
         num_finds=None,
+        cores=None,
         socket=False,
         socket_mode=None,
         socket_read_size=None,
@@ -221,6 +223,7 @@ def test_get_args_defaults(monkeypatch):
     assert args.stdin_size is None
     assert args.arch is None
     assert args.num_finds is None
+    assert args.cores is None
     assert args.socket is False
     assert args.socket_mode is None
     assert args.socket_read_size is None
@@ -236,6 +239,7 @@ def test_get_args_all_flags(monkeypatch):
         "bincorp-generator", "--config", "cfg.yml", "--verbose",
         "--output-dir", "/out", "--timeout", "60", "--max-steps", "1000",
         "--stdin-size", "32", "--arch", "x86_64", "--num-finds", "5",
+        "--cores", "4",
         "--socket", "--socket-mode", "symbolic", "--socket-read-size", "64",
         "--start-addr", "0x401000", "--end-addr", "0x401100", "--with-args",
         "--no-progress",
@@ -248,6 +252,7 @@ def test_get_args_all_flags(monkeypatch):
     assert args.stdin_size == 32
     assert args.arch == "x86_64"
     assert args.num_finds == 5
+    assert args.cores == 4
     assert args.socket is True
     assert args.socket_mode == "symbolic"
     assert args.socket_read_size == 64
@@ -264,6 +269,19 @@ def test_get_args_float_timeout(monkeypatch):
     ])
     args = get_args()
     assert args.timeout == 1.5
+
+
+def test_get_args_cores(monkeypatch):
+    '''--cores is parsed as an int and defaults to None when omitted.'''
+    monkeypatch.setattr(sys, "argv", [
+        "bincorp-generator", "--config", "cfg.yml", "--cores", "8",
+    ])
+    args = get_args()
+    assert args.cores == 8
+    assert isinstance(args.cores, int)
+
+    monkeypatch.setattr(sys, "argv", ["bincorp-generator", "--config", "cfg.yml"])
+    assert get_args().cores is None
 
 
 def test_get_args_missing_config_exits(monkeypatch):
@@ -398,6 +416,21 @@ def test_run_validation_error(tmp_path):
     assert rc == EXIT_CONFIG_ERROR
 
 
+@pytest.mark.parametrize("bad_cores", [0, -1])
+def test_run_cores_zero_or_negative_returns_config_error(tmp_path, fixture_binary, bad_cores):
+    '''--cores must be >= 1; 0 or negative values return EXIT_CONFIG_ERROR.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), cores=bad_cores))
+    assert rc == EXIT_CONFIG_ERROR
+
+
+def test_run_cores_non_integer_returns_config_error(tmp_path, fixture_binary):
+    '''A non-integer --cores value returns EXIT_CONFIG_ERROR.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), cores="four"))
+    assert rc == EXIT_CONFIG_ERROR
+
+
 def test_run_logs_warnings_and_errors(tmp_path, caplog, fixture_binary):
     '''Unknown keys warn and invalid values error, both logged before exit.'''
     config = _valid_config(fixture_binary)
@@ -435,6 +468,7 @@ def test_run_success_uses_config_values(tmp_path, fixture_binary):
     assert gen.output_dir is None
     assert gen.arch is None
     assert gen.num_finds is None
+    assert gen.cores == default_cores()
     assert gen.socket_config is None
     assert gen.generated is True
 
@@ -464,6 +498,23 @@ def test_run_cli_flags_override_config(tmp_path, fixture_binary):
     assert gen.output_dir == "/out"
     assert gen.arch == "x86_64"
     assert gen.num_finds == 5
+
+
+def test_run_cores_flag_propagates_to_generator(tmp_path, fixture_binary):
+    '''The --cores flag is passed through to the CorpusGenerator.'''
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path), cores=7))
+    assert rc == EXIT_OK
+    assert _FakeCorpusGenerator.last_instance.cores == 7
+
+
+def test_run_cores_default_when_flag_omitted(tmp_path, fixture_binary, monkeypatch):
+    '''Omitting --cores resolves to os.cpu_count() + 1 (mocked).'''
+    monkeypatch.setattr("bincorp_generator.default_cores", lambda: 9)
+    path = _write_config(tmp_path, _valid_config(fixture_binary))
+    rc = _run(_args(config=str(path)))
+    assert rc == EXIT_OK
+    assert _FakeCorpusGenerator.last_instance.cores == 9
 
 
 

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 
@@ -31,6 +32,18 @@ from socket_analysis import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def default_cores() -> int:
+    '''
+    The default number of worker threads for the parallel seed-extraction
+    phase: one more than the number of available CPU cores, falling back to
+    2 when `os.cpu_count()` is unavailable or reports 0.
+    '''
+    cpu_count = os.cpu_count()
+    if cpu_count is None or cpu_count < 1:
+        return 2
+    return cpu_count + 1
 
 
 @dataclass
@@ -358,6 +371,7 @@ class CorpusGenerator():
                  output_dir: Optional[str] = None,
                  arch: Optional[str] = None,
                  num_finds: Optional[int] = None,
+                 cores: Optional[int] = None,
                  socket_config: Optional[SocketConfig] = None,
                  sharedlib_config: Optional[SharedLibConfig] = None,
                  path_config: Optional[PathConfig] = None,
@@ -389,6 +403,9 @@ class CorpusGenerator():
             angr project; `None` lets angr auto-detect.
           - `num_finds`: cap on how many found paths seeds are extracted
             from; `None` uses all found paths.
+          - `cores`: number of worker threads for the parallel seed-extraction
+            phase (see `default_cores`); `None` uses the platform default
+            (`os.cpu_count() + 1`, or 2 when unavailable).
           - `socket_config`: a `SocketConfig` enables socket mode (see
             `generate_corpus`); `None` leaves the standard argv/stdin
             pipeline untouched.
@@ -423,6 +440,9 @@ class CorpusGenerator():
         self.output_dir = output_dir
         self.arch = arch
         self.num_finds = num_finds
+        # Number of worker threads for the parallel seed-extraction phase.
+        # None (the default) resolves to the platform default.
+        self.cores = cores if cores is not None else default_cores()
         # Socket mode configuration. None means socket mode is off and the
         # pipeline is untouched; a SocketConfig enables socket analysis
         # (see generate_corpus).
@@ -639,10 +659,28 @@ class CorpusGenerator():
 
         return simgr
 
+    def _parallel_map(self, func, items):
+        '''
+        Applies `func` to each item in `items` using a thread pool sized to
+        `self.cores` and returns the results as a list in input order. The Z3
+        solver releases the GIL while solving, so threads give real parallelism
+        for the per-state `solver.eval` work. With `cores <= 1` (or no items)
+        it degrades to a plain serial comprehension.
+        '''
+        items = list(items)
+        if not items or self.cores <= 1:
+            return [func(item) for item in items]
+        with ThreadPoolExecutor(max_workers=self.cores) as executor:
+            return list(executor.map(func, items))
+
     def _extract_seeds(self, simgr):
         '''
         Iterates over every found path and returns a deduplicated list of seeds.
-        When num_finds is set, only the first num_finds found paths are used.
+        The per-state solver work (evaluating the argv bit-vectors and the
+        consumed stdin) is parallelized across `self.cores` workers (see
+        `_parallel_map`); deduplication and ordering stay serial so the output
+        is identical to the previous single-threaded behaviour. When num_finds
+        is set, only the first num_finds found paths are used.
         '''
         seeds = []
         seen_bytes = set()
@@ -653,22 +691,28 @@ class CorpusGenerator():
                     "--num-finds=%d truncated %d found paths to %d",
                     self.num_finds, len(found_states), self.num_finds)
             found_states = found_states[: self.num_finds]
-        for state in tqdm(found_states, desc="Extracting seeds",
-                          disable=None if self.show_progress else True):
+
+        def _payload(state):
             argv_bytes = [state.solver.eval(arg, cast_to=bytes) for arg in self.arg_list[1:]]
             stdin_bytes = self._consumed_stdin(state)
             # Seed layout: resolved argv[1..N] bytes concatenated, followed by
             # the consumed stdin bytes.
             seed_bytes = b"".join(argv_bytes) + stdin_bytes
+            return argv_bytes, stdin_bytes, seed_bytes, state.addr, state.history.block_count
+
+        for argv_bytes, stdin_bytes, seed_bytes, addr, path_length in tqdm(
+                self._parallel_map(_payload, found_states),
+                desc="Extracting seeds",
+                disable=None if self.show_progress else True):
             if seed_bytes in seen_bytes:
                 continue
             seen_bytes.add(seed_bytes)
             seeds.append({
-                "target": state.addr,
+                "target": addr,
                 "argv": argv_bytes,
                 "stdin": stdin_bytes,
                 "seed": seed_bytes,
-                "path_length": state.history.block_count,
+                "path_length": path_length,
             })
         return seeds
 
@@ -887,9 +931,12 @@ class CorpusGenerator():
         '''
         Iterates over every found path and returns a deduplicated list of
         socket seeds. The seed for a state is the raw socket stream: the
-        per-state `socket_reads` buffers concatenated in program order. Each
-        seed records the target function, the concrete socket bytes, and the
-        path length; the output file name is added by `_write_socket_seeds`.
+        per-state `socket_reads` buffers concatenated in program order. The
+        per-state solver work is parallelized across `self.cores` workers (see
+        `_parallel_map`); deduplication and ordering stay serial so the output
+        is identical to the previous single-threaded behaviour. Each seed
+        records the target function, the concrete socket bytes, and the path
+        length; the output file name is added by `_write_socket_seeds`.
         '''
         seeds = []
         seen = set()
@@ -900,20 +947,26 @@ class CorpusGenerator():
                     "--num-finds=%d truncated %d found paths to %d",
                     self.num_finds, len(found_states), self.num_finds)
             found_states = found_states[: self.num_finds]
-        for state in tqdm(found_states, desc="Extracting socket seeds",
-                          disable=None if self.show_progress else True):
+
+        def _payload(state):
             reads = getattr(state, "socket_reads", [])
             socket_bytes = b"".join(
                 state.solver.eval(bv, cast_to=bytes) for bv in reads)
-            key = (state.addr, socket_bytes)
+            return state.addr, socket_bytes, state.history.block_count
+
+        for addr, socket_bytes, path_length in tqdm(
+                self._parallel_map(_payload, found_states),
+                desc="Extracting socket seeds",
+                disable=None if self.show_progress else True):
+            key = (addr, socket_bytes)
             if key in seen:
                 continue
             seen.add(key)
             seeds.append({
-                "function": addr_to_name.get(state.addr, hex(state.addr)),
-                "target": state.addr,
+                "function": addr_to_name.get(addr, hex(addr)),
+                "target": addr,
                 "socket_bytes": socket_bytes,
-                "path_length": state.history.block_count,
+                "path_length": path_length,
             })
         return seeds
 
@@ -1449,9 +1502,12 @@ class CorpusGenerator():
         Iterates over every found path of a single export's exploration and
         returns a deduplicated list of argument seeds. The seed for a state is
         the concrete bytes of each symbolic argument (evaluated in order)
-        concatenated: `arg0 || arg1 || ... || argN-1`. Each seed records the
-        export, the target block, the per-argument hex bytes, the full seed
-        bytes, and the path length; the output file name is added by
+        concatenated: `arg0 || arg1 || ... || argN-1`. The per-state solver
+        work is parallelized across `self.cores` workers (see `_parallel_map`);
+        deduplication and ordering stay serial so the output is identical to
+        the previous single-threaded behaviour. Each seed records the export,
+        the target block, the per-argument hex bytes, the full seed bytes, and
+        the path length; the output file name is added by
         `_write_sharedlib_seeds`.
         '''
         seeds = []
@@ -1463,23 +1519,29 @@ class CorpusGenerator():
                     "--num-finds=%d truncated %d found paths to %d",
                     self.num_finds, len(found_states), self.num_finds)
             found_states = found_states[: self.num_finds]
-        for state in tqdm(found_states, desc="Extracting sharedlib seeds",
-                          disable=None if self.show_progress else True):
+
+        def _payload(state):
             argv = [
                 state.solver.eval(bv, cast_to=bytes) for bv in arg_bvs
             ]
             seed_bytes = b"".join(argv)
-            key = (state.addr, seed_bytes)
+            return state.addr, argv, seed_bytes, state.history.block_count
+
+        for addr, argv, seed_bytes, path_length in tqdm(
+                self._parallel_map(_payload, found_states),
+                desc="Extracting sharedlib seeds",
+                disable=None if self.show_progress else True):
+            key = (addr, seed_bytes)
             if key in seen:
                 continue
             seen.add(key)
             seeds.append({
                 "export": export_name,
                 "export_addr": export_addr,
-                "target": state.addr,
+                "target": addr,
                 "argv": argv,
                 "seed": seed_bytes,
-                "path_length": state.history.block_count,
+                "path_length": path_length,
             })
         return seeds
 

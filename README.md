@@ -40,6 +40,7 @@ python bincorp_generator.py --config <file> [options]
                      angr cannot auto-detect the architecture of raw/bare binaries;
                      pass this when auto-detection fails. If omitted, angr auto-detects.
 --num-finds N        Cap on how many found paths to extract seeds from (default: all found)
+--cores N            Number of CPU cores/workers for the parallel seed-extraction phase (default: os.cpu_count() + 1, or 2 when unavailable; minimum 1)
 --socket               Enable socket-based analysis (equivalent to `socket: true` in the config)
 --socket-mode MODE     Socket analysis mode: reachability | symbolic (default: reachability)
 --socket-read-size N   Size in bytes of the symbolic buffer per socket read (default: 1024)
@@ -57,6 +58,8 @@ python bincorp_generator.py --config <file> [options]
 CLI flags override the corresponding config values when provided, which in turn override the built-in defaults (precedence: **CLI > config > default**; see [Example 5](#5-cli-overrides-and-config-precedence) for a demonstration).
 
 Note: `--timeout` and `--max-steps` (and the config `timeout` / `max_steps` keys) must be a positive number; passing `0` or a negative value is a config error (exit code `2`). When omitted, the guards default to 300 seconds and 100000 steps.
+
+Note: the per-state seed extraction (resolving each found path's argv/stdin/socket bytes with the solver) runs on a thread pool sized to `--cores`. The Z3 solver releases the GIL while solving, so the threads run in parallel. The seed *order* and *deduplication* are unchanged by the worker count, so the generated corpus is identical regardless of `--cores`; only the wall-clock time of the extraction phase differs. `--cores` must be an integer >= 1 (a config error, exit code `2`, otherwise).
 
 The package also installs a `bincorp-generator` console script (`pip install -e .`) that is equivalent to `python bincorp_generator.py`.
 
