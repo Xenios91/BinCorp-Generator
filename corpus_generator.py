@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, TypeAlias, TypeVar, cast
+from typing import Any, TypeVar, cast
 
 import angr
 import claripy
@@ -43,7 +43,7 @@ S = TypeVar("S")
 
 # How target offsets are discovered: "basic_block", "function", or an
 # explicit list of integer offsets.
-Discovery: TypeAlias = str | list[int]
+type Discovery = str | list[int]
 
 logger = logging.getLogger(__name__)
 

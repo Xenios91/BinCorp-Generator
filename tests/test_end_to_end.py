@@ -44,7 +44,7 @@ pytestmark = pytest.mark.skipif(
     not _angr_available(), reason="angr is not available")
 
 
-def test_end_to_end(fixture_binary: Path, angr_cfg: "angr.analyses.CFGFast",
+def test_end_to_end(fixture_binary: Path, angr_cfg: angr.analyses.CFGFast,
                     tmp_path: Path) -> None:
     '''
     Default (non-socket) mode: run the tool on the branch_prog fixture and
@@ -131,7 +131,7 @@ output_dir: null
             f"argv[1][0]={seed[0]!r}, expected {chr(branch_bytes[name])!r}")
 
 
-def _func_addr(cfg: "angr.analyses.CFGFast", name: str) -> int:
+def _func_addr(cfg: angr.analyses.CFGFast, name: str) -> int:
     '''
     Returns the entry address of the named function in the CFG, failing if the
     function is not found.
@@ -178,7 +178,7 @@ output_dir: null
 
 
 def test_end_to_end_reaches_branch_functions(fixture_binary: Path,
-                                             angr_cfg: "angr.analyses.CFGFast",
+                                             angr_cfg: angr.analyses.CFGFast,
                                              tmp_path: Path) -> None:
     '''
     Function discovery with an unlimited target cap must reach all four branch
@@ -224,7 +224,7 @@ def test_end_to_end_reaches_branch_functions(fixture_binary: Path,
 
 
 def test_end_to_end_basic_block_captures_default_path(fixture_binary: Path,
-                                                      angr_cfg: "angr.analyses.CFGFast",
+                                                      angr_cfg: angr.analyses.CFGFast,
                                                       tmp_path: Path) -> None:
     '''
     Basic-block discovery with an unlimited target cap.
@@ -274,8 +274,8 @@ def test_end_to_end_basic_block_captures_default_path(fixture_binary: Path,
 
 
 def test_end_to_end_path_reachable(fixture_binary: Path,
-                                   angr_project: "angr.Project",
-                                   angr_cfg: "angr.analyses.CFGFast",
+                                   angr_project: angr.Project,
+                                   angr_cfg: angr.analyses.CFGFast,
                                    tmp_path: Path) -> None:
     '''
     Path mode, reachable case: start at the entry point, end at `path_one`.
@@ -315,7 +315,7 @@ def test_end_to_end_path_reachable(fixture_binary: Path,
 
 
 def test_end_to_end_path_unreachable(fixture_binary: Path,
-                                     angr_cfg: "angr.analyses.CFGFast",
+                                     angr_cfg: angr.analyses.CFGFast,
                                      tmp_path: Path) -> None:
     '''
     Path mode, unreachable case: start at `path_one`, end at its sibling

@@ -76,7 +76,7 @@ class _FakeCorpusGenerator:
     the CLI wiring can be asserted without loading angr projects.
     '''
 
-    last_instance: "_FakeCorpusGenerator | None" = None
+    last_instance: _FakeCorpusGenerator | None = None
     raise_on_generate: bool = False
     return_result: PathResult | None = None
 
@@ -315,7 +315,7 @@ def test_get_args_version_exits(monkeypatch: pytest.MonkeyPatch,
     with pytest.raises(SystemExit) as exc:
         get_args()
     assert exc.value.code == 0
-    assert "0.1.0" in capsys.readouterr().out
+    assert bincorp_generator.__version__ in capsys.readouterr().out
 
 
 def test_get_args_bad_socket_mode_exits(monkeypatch: pytest.MonkeyPatch) -> None:

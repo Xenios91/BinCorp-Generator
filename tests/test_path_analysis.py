@@ -41,7 +41,7 @@ class _Block:
         self.addr = addr
 
 
-def _make_cfg(edges: list[tuple[int, int]]) -> "angr.analyses.CFGFast":
+def _make_cfg(edges: list[tuple[int, int]]) -> angr.analyses.CFGFast:
     '''
     Builds a fake CFG object whose `.graph` is a networkx DiGraph of `_Block`
     nodes. `edges` is a list of (start_addr, end_addr) tuples.

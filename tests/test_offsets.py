@@ -41,8 +41,8 @@ from corpus_generator import (  # noqa: E402
 )
 
 
-def test_find_function_offsets(angr_project: "angr.Project",
-                               angr_cfg: "angr.analyses.CFGFast") -> None:
+def test_find_function_offsets(angr_project: angr.Project,
+                               angr_cfg: angr.analyses.CFGFast) -> None:
     '''Returns one int offset per CFG function (main plus the four path_* leaves).'''
     offsets = find_function_offsets(angr_project, angr_cfg)
     assert len(offsets) > 0, "expected at least one function offset"
@@ -52,8 +52,8 @@ def test_find_function_offsets(angr_project: "angr.Project",
     assert len(offsets) >= 4
 
 
-def test_find_basic_block_offsets(angr_project: "angr.Project",
-                                  angr_cfg: "angr.analyses.CFGFast") -> None:
+def test_find_basic_block_offsets(angr_project: angr.Project,
+                                  angr_cfg: angr.analyses.CFGFast) -> None:
     '''Returns int basic-block offsets, at least as many as the number of functions.'''
     offsets = find_basic_block_offsets(angr_project, angr_cfg)
     assert len(offsets) > 0, "expected at least one basic block offset"
@@ -64,21 +64,21 @@ def test_find_basic_block_offsets(angr_project: "angr.Project",
     assert len(offsets) >= len(function_offsets)
 
 
-def test_function_offsets_are_unique(angr_project: "angr.Project",
-                                     angr_cfg: "angr.analyses.CFGFast") -> None:
+def test_function_offsets_are_unique(angr_project: angr.Project,
+                                     angr_cfg: angr.analyses.CFGFast) -> None:
     '''Function offsets are all distinct.'''
     offsets = find_function_offsets(angr_project, angr_cfg)
     assert len(offsets) == len(set(offsets))
 
 
-def test_basic_block_offsets_are_unique(angr_project: "angr.Project",
-                                        angr_cfg: "angr.analyses.CFGFast") -> None:
+def test_basic_block_offsets_are_unique(angr_project: angr.Project,
+                                        angr_cfg: angr.analyses.CFGFast) -> None:
     '''Basic block offsets are all distinct.'''
     offsets = find_basic_block_offsets(angr_project, angr_cfg)
     assert len(offsets) == len(set(offsets))
 
 
-def test_offsets_without_shared_cfg(angr_project: "angr.Project") -> None:
+def test_offsets_without_shared_cfg(angr_project: angr.Project) -> None:
     '''The offset helpers build their own CFG when called without a prebuilt one.'''
     offsets = find_function_offsets(angr_project)
     assert len(offsets) > 0

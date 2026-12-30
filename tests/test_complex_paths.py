@@ -111,7 +111,7 @@ _LEAF_CONSTRAINTS: dict[str, list[tuple[int, Callable[[int], bool]]]] = {
 }
 
 
-def _func_addr(cfg: "angr.analyses.CFGFast", name: str) -> int:
+def _func_addr(cfg: angr.analyses.CFGFast, name: str) -> int:
     '''
     Returns the entry address of the named function in the CFG, failing if the
     function is not found.
@@ -181,7 +181,7 @@ def _reached_addrs(log_text: str) -> set[int]:
 
 
 def test_complex_function_mode_finds_all_leaves(complex_paths_binary: Path,
-                                                complex_paths_cfg: "angr.analyses.CFGFast",
+                                                complex_paths_cfg: angr.analyses.CFGFast,
                                                 tmp_path: Path) -> None:
     '''
     PRIMARY: function discovery with an unlimited target cap must drive the
@@ -272,7 +272,7 @@ def test_complex_function_mode_finds_all_leaves(complex_paths_binary: Path,
 
 
 def test_complex_basic_block_runs(complex_paths_binary: Path,
-                                  complex_paths_cfg: "angr.analyses.CFGFast",
+                                  complex_paths_cfg: angr.analyses.CFGFast,
                                   tmp_path: Path) -> None:
     '''
     SECONDARY: basic-block discovery with an unlimited target cap. Asserts the
@@ -317,8 +317,8 @@ def test_complex_basic_block_runs(complex_paths_binary: Path,
 
 
 def test_complex_path_reachable(complex_paths_binary: Path,
-                                complex_paths_project: "angr.Project",
-                                complex_paths_cfg: "angr.analyses.CFGFast",
+                                complex_paths_project: angr.Project,
+                                complex_paths_cfg: angr.analyses.CFGFast,
                                 tmp_path: Path) -> None:
     '''
     SECONDARY: path mode, reachable case: start at the binary entry point, end
@@ -360,7 +360,7 @@ def test_complex_path_reachable(complex_paths_binary: Path,
 
 
 def test_complex_path_unreachable(complex_paths_binary: Path,
-                                  complex_paths_cfg: "angr.analyses.CFGFast",
+                                  complex_paths_cfg: angr.analyses.CFGFast,
                                   tmp_path: Path) -> None:
     '''
     SECONDARY: path mode, unreachable case: start at `leaf_ax0`, end at its

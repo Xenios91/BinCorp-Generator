@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bincorp-generator"
-version = "0.1.0"
+version = "0.2.0"
 description = "angr-based fuzzer corpus generator: produces raw binary seeds + manifest for reaching functions, basic blocks, or specific offsets, with socket, shared-library, and start→end address path analysis modes."
 readme = "README.md"
 requires-python = ">=3.13"

@@ -211,7 +211,7 @@ class _FakeSharedlibState:
         self.solver = _FakeSolver()
 
 
-def _fake_simgr(states: Sequence[object]) -> "angr.sim_manager.SimulationManager":
+def _fake_simgr(states: Sequence[object]) -> angr.sim_manager.SimulationManager:
     '''
     Builds a minimal simulation-manager stand-in whose `found` stash holds
     the given states.
@@ -234,7 +234,7 @@ class _RecordingExecutor:
         self.max_workers = max_workers
         _RecordingExecutor.last_max_workers = max_workers
 
-    def __enter__(self) -> "_RecordingExecutor":
+    def __enter__(self) -> _RecordingExecutor:
         return self
 
     def __exit__(self, *exc: object) -> Literal[False]:
@@ -1045,7 +1045,7 @@ class _FakeStateForArgs:
     def __init__(self, arch_name: str = "AMD64", bits: int = 64) -> None:
         self.arch = SimpleNamespace(name=arch_name, bits=bits, bytes=bits // 8)
         self.regs = _FakeRegs()
-        self._stored: list[tuple[int, "claripy.ast.bv.BV"]] = []
+        self._stored: list[tuple[int, claripy.ast.bv.BV]] = []
 
 
 class _FakeMemory:
@@ -1056,7 +1056,7 @@ class _FakeMemory:
     def __init__(self, owner: _FakeStateForArgs) -> None:
         self._owner = owner
 
-    def store(self, addr: int, value: "claripy.ast.bv.BV",
+    def store(self, addr: int, value: claripy.ast.bv.BV,
               size: int | None = None) -> None:
         self._owner._stored.append((addr, value))
 

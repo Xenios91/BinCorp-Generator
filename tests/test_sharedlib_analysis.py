@@ -45,15 +45,15 @@ EXPECTED_EXPORTS = ("add", "classify", "dispatch", "uses_helper", "orphan")
 
 
 @pytest.fixture(scope="module")
-def exports(sharedlib_project: "angr.Project",
-            sharedlib_cfg: "angr.analyses.CFGFast") -> list[ExportFunction]:
+def exports(sharedlib_project: angr.Project,
+            sharedlib_cfg: angr.analyses.CFGFast) -> list[ExportFunction]:
     '''Exported functions of libtest.so (module-scoped, computed once).'''
     return find_export_functions(sharedlib_project, sharedlib_cfg)
 
 
 @pytest.fixture(scope="module")
-def reachability(sharedlib_project: "angr.Project",
-                 sharedlib_cfg: "angr.analyses.CFGFast",
+def reachability(sharedlib_project: angr.Project,
+                 sharedlib_cfg: angr.analyses.CFGFast,
                  exports: list[ExportFunction]) -> tuple[
                      dict[int, list[FunctionRef]], list[FunctionRef], list[FunctionRef]]:
     '''(per_export, reachable, not_reachable) for the fixture (module-scoped).'''
@@ -79,7 +79,7 @@ def test_export_addrs_are_hex_and_ordinals_none(exports: list[ExportFunction]) -
         assert exp.ordinal is None, f"{exp.name} should have ordinal None, got {exp.ordinal}"
 
 
-def test_export_addrs_resolve_to_cfg_functions(sharedlib_project: "angr.Project",
+def test_export_addrs_resolve_to_cfg_functions(sharedlib_project: angr.Project,
                                                exports: list[ExportFunction]) -> None:
     '''Each export address resolves to a CFG function with the same name.'''
     cfg = sharedlib_project.analyses.CFGFast()  # type: ignore[operator]
@@ -155,7 +155,7 @@ def test_dispatch_reaches_add_and_classify(
 
 
 def test_partition_complete_and_disjoint(
-        sharedlib_project: "angr.Project",
+        sharedlib_project: angr.Project,
         reachability: tuple[dict[int, list[FunctionRef]], list[FunctionRef],
                             list[FunctionRef]]) -> None:
     '''The reachable / not_reachable sets are disjoint and cover every target function.'''
@@ -171,8 +171,8 @@ def test_partition_complete_and_disjoint(
     assert "internal_helper" in all_names
 
 
-def test_max_depth_zero_is_self_only(sharedlib_project: "angr.Project",
-                                     sharedlib_cfg: "angr.analyses.CFGFast",
+def test_max_depth_zero_is_self_only(sharedlib_project: angr.Project,
+                                     sharedlib_cfg: angr.analyses.CFGFast,
                                      exports: list[ExportFunction]) -> None:
     '''With max_depth=0 each export's reachable set is just itself.'''
     per_export, reachable, _ = find_reachable_from_exports(
@@ -190,8 +190,8 @@ def test_max_depth_zero_is_self_only(sharedlib_project: "angr.Project",
         f"max_depth=0 union should be the exports themselves, got {reachable_names}")
 
 
-def test_find_export_functions_degrades_gracefully(angr_project: "angr.Project",
-                                                   angr_cfg: "angr.analyses.CFGFast") -> None:
+def test_find_export_functions_degrades_gracefully(angr_project: angr.Project,
+                                                   angr_cfg: angr.analyses.CFGFast) -> None:
     '''
     `find_export_functions` does not crash on a non-library object (a plain
     executable): it returns a list of `ExportFunction` (the executable's

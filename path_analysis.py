@@ -124,7 +124,7 @@ class PathConfig:
         return cls(start_addr=start_addr, end_addr=end_addr, with_args=with_args)
 
 
-def known_block_addrs(cfg: "angr.analyses.CFGFast") -> set[int]:
+def known_block_addrs(cfg: angr.analyses.CFGFast) -> set[int]:
     '''
     Returns the set of all basic-block start addresses in the normalized
     CFG graph. Node identity is `block.addr`.
@@ -137,7 +137,7 @@ def known_block_addrs(cfg: "angr.analyses.CFGFast") -> set[int]:
     return addrs
 
 
-def is_address_reachable(cfg: "angr.analyses.CFGFast", start_addr: int,
+def is_address_reachable(cfg: angr.analyses.CFGFast, start_addr: int,
                          end_addr: int) -> tuple[bool, str]:
     '''
     Static block-level reachability over the normalized CFG graph.

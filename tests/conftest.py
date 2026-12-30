@@ -106,7 +106,7 @@ def socket_server() -> Path:
 
 
 @pytest.fixture(scope="session")
-def angr_project(fixture_binary: Path) -> "angr.Project":
+def angr_project(fixture_binary: Path) -> angr.Project:
     '''
     Loads the fixture binary into a single shared angr Project (session scope)
     so CFG analysis is only done once. Skips when angr is unavailable.
@@ -119,7 +119,7 @@ def angr_project(fixture_binary: Path) -> "angr.Project":
 
 
 @pytest.fixture(scope="session")
-def socket_project(socket_server: Path) -> "angr.Project":
+def socket_project(socket_server: Path) -> angr.Project:
     '''
     Loads the socket server fixture into a single shared angr Project
     (session scope) so CFG analysis is only done once. Skips when angr is
@@ -133,7 +133,7 @@ def socket_project(socket_server: Path) -> "angr.Project":
 
 
 @pytest.fixture(scope="session")
-def angr_cfg(angr_project: "angr.Project") -> "angr.analyses.CFGFast":
+def angr_cfg(angr_project: angr.Project) -> angr.analyses.CFGFast:
     '''
     Shared CFGFast analysis for the fixture project.
     '''
@@ -143,7 +143,7 @@ def angr_cfg(angr_project: "angr.Project") -> "angr.analyses.CFGFast":
 
 
 @pytest.fixture(scope="session")
-def socket_cfg(socket_project: "angr.Project") -> "angr.analyses.CFGFast":
+def socket_cfg(socket_project: angr.Project) -> angr.analyses.CFGFast:
     '''
     Shared CFGFast analysis for the socket server project.
     '''
@@ -175,7 +175,7 @@ def complex_paths_binary() -> Path:
 
 
 @pytest.fixture(scope="session")
-def complex_paths_project(complex_paths_binary: Path) -> "angr.Project":
+def complex_paths_project(complex_paths_binary: Path) -> angr.Project:
     '''
     Loads the complex_paths fixture into a single shared angr Project
     (session scope) so CFG analysis is only done once. Skips when angr is
@@ -189,7 +189,7 @@ def complex_paths_project(complex_paths_binary: Path) -> "angr.Project":
 
 
 @pytest.fixture(scope="session")
-def complex_paths_cfg(complex_paths_project: "angr.Project") -> "angr.analyses.CFGFast":
+def complex_paths_cfg(complex_paths_project: angr.Project) -> angr.analyses.CFGFast:
     '''
     Shared CFGFast analysis for the complex_paths project.
     '''
@@ -220,7 +220,7 @@ def libtest_so() -> Path:
 
 
 @pytest.fixture(scope="session")
-def sharedlib_project(libtest_so: Path) -> "angr.Project":
+def sharedlib_project(libtest_so: Path) -> angr.Project:
     '''
     Loads the libtest.so fixture into a single shared angr Project (session
     scope) so CFG analysis is only done once. Skips when angr is unavailable.
@@ -233,7 +233,7 @@ def sharedlib_project(libtest_so: Path) -> "angr.Project":
 
 
 @pytest.fixture(scope="session")
-def sharedlib_cfg(sharedlib_project: "angr.Project") -> "angr.analyses.CFGFast":
+def sharedlib_cfg(sharedlib_project: angr.Project) -> angr.analyses.CFGFast:
     '''
     Shared CFGFast analysis for the shared library project, registered as the
     project's shared CFG so the sharedlib analysis reuses it.

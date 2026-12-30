@@ -213,7 +213,7 @@ def _export_candidates(main_obj: object) -> list[tuple[str, int, int | None]]:
     return candidates
 
 
-def _func_by_entry_addr(cfg: "angr.analyses.CFGFast", addr: int) -> "angr.knowledge_plugins.functions.function.Function" | None:
+def _func_by_entry_addr(cfg: angr.analyses.CFGFast, addr: int) -> angr.knowledge_plugins.functions.function.Function | None:
     '''
     Returns the CFG function whose entry address is `addr`, or `None`. Tolerates
     angr versions where `functions.get_by_addr` raises `KeyError` for a missing
@@ -225,8 +225,8 @@ def _func_by_entry_addr(cfg: "angr.analyses.CFGFast", addr: int) -> "angr.knowle
         return None
 
 
-def find_export_functions(project: "angr.Project",
-                          cfg: "angr.analyses.CFGFast | None" = None) -> list[ExportFunction]:
+def find_export_functions(project: angr.Project,
+                          cfg: angr.analyses.CFGFast | None = None) -> list[ExportFunction]:
     '''
     Discovers the exported functions of a shared library (ELF `.so` or PE
     `.dll`).
@@ -265,7 +265,7 @@ def find_export_functions(project: "angr.Project",
     return results
 
 
-def _build_func_call_graph(cfg: "angr.analyses.CFGFast") -> dict[int, set[int]]:
+def _build_func_call_graph(cfg: angr.analyses.CFGFast) -> dict[int, set[int]]:
     '''
     Builds the function-level call graph once from the CFG: a mapping of
     caller function entry addr -> set of callee function entry addrs, using
@@ -279,7 +279,7 @@ def _build_func_call_graph(cfg: "angr.analyses.CFGFast") -> dict[int, set[int]]:
     '''
     # Map every block address to the function that owns it (all functions,
     # including PLT stubs and library code, so call edges resolve fully).
-    block_to_func: dict[int, "angr.knowledge_plugins.functions.function.Function"] = {}
+    block_to_func: dict[int, angr.knowledge_plugins.functions.function.Function] = {}
     for func in cfg.functions.values():
         for block in func.blocks:
             block_to_func[block.addr] = func
@@ -324,9 +324,9 @@ def _build_func_call_graph(cfg: "angr.analyses.CFGFast") -> dict[int, set[int]]:
 
 
 def find_reachable_from_exports(
-        project: "angr.Project",
+        project: angr.Project,
         export_funcs: list[ExportFunction],
-        cfg: "angr.analyses.CFGFast | None" = None,
+        cfg: angr.analyses.CFGFast | None = None,
         max_depth: int = -1,
 ) -> tuple[dict[int, list[FunctionRef]], list[FunctionRef], list[FunctionRef]]:
     '''

@@ -74,7 +74,7 @@ def path_generator(fixture_binary: Path,
         show_progress=False)
 
 
-def _func_addr(cfg: "angr.analyses.CFGFast", name: str) -> int:
+def _func_addr(cfg: angr.analyses.CFGFast, name: str) -> int:
     '''
     Returns the entry address of the named function in the CFG, failing the
     test if the function is not found.
@@ -94,7 +94,7 @@ def _read_manifest(out_dir: Path) -> dict[str, Any]:
 
 
 def test_path_reachable_entry_to_path_one(path_generator: CorpusGenerator,
-                                          angr_cfg: "angr.analyses.CFGFast",
+                                          angr_cfg: angr.analyses.CFGFast,
                                           tmp_path: Path) -> None:
     '''
     Happy path: start at the binary's entry point and end at `path_one`.
@@ -139,7 +139,7 @@ def test_path_reachable_entry_to_path_one(path_generator: CorpusGenerator,
 
 
 def test_path_unreachable_siblings(path_generator: CorpusGenerator,
-                                   angr_cfg: "angr.analyses.CFGFast",
+                                   angr_cfg: angr.analyses.CFGFast,
                                    tmp_path: Path) -> None:
     '''
     `path_one` and `path_two` are sibling leaf functions; there is no
@@ -171,7 +171,7 @@ def test_path_unreachable_siblings(path_generator: CorpusGenerator,
 
 
 def test_path_unknown_end_address(path_generator: CorpusGenerator,
-                                  angr_cfg: "angr.analyses.CFGFast",
+                                  angr_cfg: angr.analyses.CFGFast,
                                   tmp_path: Path) -> None:
     '''
     An end address that is not a known basic block is rejected by the static
@@ -221,7 +221,7 @@ def test_path_start_equals_end(path_generator: CorpusGenerator,
 
 
 def test_path_blank_state_start_with_args(path_generator: CorpusGenerator,
-                                          angr_cfg: "angr.analyses.CFGFast",
+                                          angr_cfg: angr.analyses.CFGFast,
                                           tmp_path: Path) -> None:
     '''
     A start address inside `main` (not the entry point) uses a blank state
