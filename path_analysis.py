@@ -11,14 +11,19 @@ This module is pure Python (no angr import) so the config and static
 reachability logic can be tested without angr installed.
 '''
 
+from __future__ import annotations
+
 import json
 import warnings
 from collections import deque
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, TypeGuard
+
+if TYPE_CHECKING:
+    import angr
 
 
-def _is_int(value) -> bool:
+def _is_int(value: object) -> TypeGuard[int]:
     '''
     True for real ints. bool is excluded even though it subclasses int, so
     that e.g. `start_addr: true` is rejected.
@@ -26,7 +31,7 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _parse_addr_value(value, key_name: str) -> int:
+def _parse_addr_value(value: object, key_name: str) -> int:
     '''
     Parses an address value (int or hex/decimal string) into a non-negative int.
 
@@ -50,7 +55,7 @@ def _parse_addr_value(value, key_name: str) -> int:
         except ValueError:
             raise ValueError(
                 f"'{key_name}' is not a valid address: {value!r} "
-                f"(expected hex 0x... or decimal)")
+                f"(expected hex 0x... or decimal)") from None
         if addr < 0:
             raise ValueError(f"'{key_name}' must be non-negative, got {value!r}")
         return addr
@@ -71,7 +76,7 @@ class PathConfig:
     with_args: bool = False
 
     @classmethod
-    def from_config_dict(cls, value) -> Optional["PathConfig"]:
+    def from_config_dict(cls, value: object) -> PathConfig | None:
         '''
         Normalizes the path config value into a `PathConfig`.
 
@@ -94,7 +99,8 @@ class PathConfig:
         _known_subkeys = ("start_addr", "end_addr", "with_args")
         for key in value:
             if key not in _known_subkeys:
-                warnings.warn(f"unknown path config key '{key}' (ignored)")
+                warnings.warn(f"unknown path config key '{key}' (ignored)",
+                              stacklevel=2)
 
         has_start = "start_addr" in value
         has_end = "end_addr" in value
@@ -118,7 +124,7 @@ class PathConfig:
         return cls(start_addr=start_addr, end_addr=end_addr, with_args=with_args)
 
 
-def known_block_addrs(cfg) -> set[int]:
+def known_block_addrs(cfg: "angr.analyses.CFGFast") -> set[int]:
     '''
     Returns the set of all basic-block start addresses in the normalized
     CFG graph. Node identity is `block.addr`.
@@ -131,7 +137,8 @@ def known_block_addrs(cfg) -> set[int]:
     return addrs
 
 
-def is_address_reachable(cfg, start_addr: int, end_addr: int) -> tuple[bool, str]:
+def is_address_reachable(cfg: "angr.analyses.CFGFast", start_addr: int,
+                         end_addr: int) -> tuple[bool, str]:
     '''
     Static block-level reachability over the normalized CFG graph.
 
@@ -178,9 +185,14 @@ def is_address_reachable(cfg, start_addr: int, end_addr: int) -> tuple[bool, str
     return False, f"no control-flow path from 0x{start_addr:x} to 0x{end_addr:x}"
 
 
-def write_path_report(path, binary, cfg, reached: bool, reason: str,
-                      seed_path=None, path_length=None, budget=None,
-                      argv_bytes=None, stdin_bytes=None, seed_bytes=None) -> str:
+def write_path_report(path: str, binary: str, cfg: PathConfig | None,
+                      reached: bool, reason: str,
+                      seed_path: str | None = None,
+                      path_length: int | None = None,
+                      budget: dict[str, object] | None = None,
+                      argv_bytes: bytes | None = None,
+                      stdin_bytes: bytes | None = None,
+                      seed_bytes: bytes | None = None) -> str:
     '''
     Writes a JSON path report (`path_manifest.json`) with the schema from
     the plan. Returns the path written.
@@ -190,7 +202,7 @@ def write_path_report(path, binary, cfg, reached: bool, reason: str,
     `budget`, `argv_bytes`, `stdin_bytes`, `seed_bytes`) are included only
     when provided.
     '''
-    report = {
+    report: dict[str, object] = {
         "binary": binary,
         "start": hex(cfg.start_addr) if cfg else None,
         "end": hex(cfg.end_addr) if cfg else None,

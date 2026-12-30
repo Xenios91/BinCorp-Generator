@@ -13,3 +13,4 @@ tests/fixtures/socket_server
 tests/fixtures/complex_paths
 .coverage
 .ruff_cache/
+.mypy_cache/

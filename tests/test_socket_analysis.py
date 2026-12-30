@@ -4,11 +4,17 @@ against the compiled socket_server fixture. Skipped when gcc or angr is
 unavailable.
 '''
 
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    import angr
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -29,7 +35,9 @@ pytestmark = pytest.mark.skipif(
     not _angr_available(), reason="angr is not available")
 
 from socket_analysis import (  # noqa: E402
+    FunctionRef,
     SocketConfig,
+    SocketEntryFunction,
     find_socket_entry_functions,
     find_socket_reachable_functions,
     install_socket_hooks,
@@ -44,18 +52,19 @@ def socket_cfg_obj() -> SocketConfig:
 
 
 @pytest.fixture(scope="module")
-def entries(socket_project, socket_cfg_obj):
+def entries(socket_project: "angr.Project", socket_cfg_obj: SocketConfig) -> list[SocketEntryFunction]:
     '''Socket entry functions for the fixture (module-scoped, computed once).'''
     return find_socket_entry_functions(socket_project, socket_cfg_obj)
 
 
 @pytest.fixture(scope="module")
-def reachability(socket_project, socket_cfg_obj, entries):
+def reachability(socket_project: "angr.Project", socket_cfg_obj: SocketConfig,
+                 entries: list[SocketEntryFunction]) -> tuple[list[FunctionRef], list[FunctionRef]]:
     '''(reachable, not_reachable) for the fixture (module-scoped).'''
     return find_socket_reachable_functions(socket_project, entries, socket_cfg_obj)
 
 
-def test_entry_function_is_main(entries):
+def test_entry_function_is_main(entries: list[SocketEntryFunction]) -> None:
     '''main is a socket entry function with at least one read call site.'''
     names = [e.name for e in entries]
     assert "main" in names, f"expected main to be a socket entry function, got {names}"
@@ -66,12 +75,13 @@ def test_entry_function_is_main(entries):
         assert site.startswith("0x"), f"call site {site!r} is not a hex string"
 
 
-def test_entry_function_addr_is_hex(entries):
+def test_entry_function_addr_is_hex(entries: list[SocketEntryFunction]) -> None:
+    '''Every entry function's addr is a hex string (0x...).'''
     for entry in entries:
         assert entry.addr.startswith("0x"), f"addr {entry.addr!r} is not a hex string"
 
 
-def test_handlers_reachable(reachability):
+def test_handlers_reachable(reachability: tuple[list[FunctionRef], list[FunctionRef]]) -> None:
     '''All three dispatch handlers are socket-reachable.'''
     reachable, _ = reachability
     reachable_names = {r.name for r in reachable}
@@ -80,7 +90,7 @@ def test_handlers_reachable(reachability):
             f"{handler} should be socket-reachable, got {reachable_names}")
 
 
-def test_not_reachable_excluded(reachability):
+def test_not_reachable_excluded(reachability: tuple[list[FunctionRef], list[FunctionRef]]) -> None:
     '''not_reachable is in the not-reachable set and not the reachable set.'''
     _, not_reachable = reachability
     not_reachable_names = {r.name for r in not_reachable}
@@ -92,7 +102,8 @@ def test_not_reachable_excluded(reachability):
     assert "not_reachable" not in reachable_names
 
 
-def test_reachable_partition_complete(socket_project, reachability):
+def test_reachable_partition_complete(socket_project: "angr.Project",
+                                      reachability: tuple[list[FunctionRef], list[FunctionRef]]) -> None:
     '''The reachable/not-reachable sets are disjoint and cover all functions.'''
     reachable, not_reachable = reachability
     reachable_names = {r.name for r in reachable}
@@ -105,8 +116,11 @@ def test_reachable_partition_complete(socket_project, reachability):
     assert "not_reachable" in all_names
 
 
-def test_write_socket_report_schema(socket_project, socket_cfg_obj, entries,
-                                    reachability, tmp_path):
+def test_write_socket_report_schema(socket_project: "angr.Project",
+                                    socket_cfg_obj: SocketConfig,
+                                    entries: list[SocketEntryFunction],
+                                    reachability: tuple[list[FunctionRef], list[FunctionRef]],
+                                    tmp_path: Path) -> None:
     '''socket_report.json has the expected schema, config echo, and coverage.'''
     reachable, not_reachable = reachability
     report_path = tmp_path / "socket_report.json"
@@ -156,7 +170,7 @@ def test_write_socket_report_schema(socket_project, socket_cfg_obj, entries,
 
 
 @pytest.fixture(scope="module")
-def hooked_project(socket_server):
+def hooked_project(socket_server: Path) -> tuple["angr.Project", dict[str, int]]:
     '''
     Loads a fresh angr.Project for the socket server fixture and installs the
     socket hooks on it. Kept separate from the session `socket_project` so the
@@ -172,7 +186,8 @@ def hooked_project(socket_server):
     return project, hooked
 
 
-def test_install_socket_hooks_returns_expected_addresses(hooked_project):
+def test_install_socket_hooks_returns_expected_addresses(
+        hooked_project: tuple["angr.Project", dict[str, int]]) -> None:
     '''install_socket_hooks hooks present read symbols and skips absent ones.'''
     project, hooked = hooked_project
 
@@ -196,11 +211,12 @@ def test_install_socket_hooks_returns_expected_addresses(hooked_project):
         assert isinstance(addr, int) and addr > 0
 
 
-def test_hooked_exploration_reaches_handler_with_socket_reads(hooked_project):
+def test_hooked_exploration_reaches_handler_with_socket_reads(
+        hooked_project: tuple["angr.Project", dict[str, int]]) -> None:
     '''A hooked exploration reaches a handler and records concrete socket reads.'''
     project, _ = hooked_project
 
-    cfg = project.analyses.CFGFast()
+    cfg = project.analyses.CFGFast()  # type: ignore[operator]
     cfg.normalize()
     handle_alpha = next(
         f.addr for f in cfg.functions.values() if f.name == "handle_alpha")
@@ -226,9 +242,11 @@ def test_hooked_exploration_reaches_handler_with_socket_reads(hooked_project):
             f"socket_read should evaluate to non-empty concrete bytes, got {concrete!r}")
 
 
-def test_write_socket_report_includes_seeds_when_provided(socket_project,
-                                                           socket_cfg_obj, entries,
-                                                           reachability, tmp_path):
+def test_write_socket_report_includes_seeds_when_provided(socket_project: "angr.Project",
+                                                           socket_cfg_obj: SocketConfig,
+                                                           entries: list[SocketEntryFunction],
+                                                           reachability: tuple[list[FunctionRef], list[FunctionRef]],
+                                                           tmp_path: Path) -> None:
     '''Provided seeds are written into the report verbatim.'''
     reachable, not_reachable = reachability
     report_path = tmp_path / "socket_report_seeds.json"

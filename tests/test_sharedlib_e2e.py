@@ -20,6 +20,8 @@ the tool via subprocess, and verify the outputs.
 Skipped when angr is unavailable.
 '''
 
+from __future__ import annotations
+
 import json
 import struct
 import subprocess
@@ -47,7 +49,7 @@ pytestmark = pytest.mark.skipif(
     not _angr_available(), reason="angr is not available")
 
 
-def _run_tool(cfg_path: Path, out_dir: Path, timeout: int = 300) -> subprocess.CompletedProcess:
+def _run_tool(cfg_path: Path, out_dir: Path, timeout: int = 300) -> subprocess.CompletedProcess[str]:
     '''Runs the tool via subprocess with the given config and output dir.'''
     cmd = [
         sys.executable, str(REPO_ROOT / "bincorp_generator.py"),
@@ -58,7 +60,7 @@ def _run_tool(cfg_path: Path, out_dir: Path, timeout: int = 300) -> subprocess.C
         cmd, capture_output=True, text=True, timeout=timeout, cwd=str(REPO_ROOT))
 
 
-def test_sharedlib_reachability_e2e(libtest_so: Path, tmp_path: Path):
+def test_sharedlib_reachability_e2e(libtest_so: Path, tmp_path: Path) -> None:
     '''
     Reachability mode: a static-only pass that writes sharedlib_report.json
     and the console report, with no manifest or seed files (no symbolic
@@ -135,7 +137,7 @@ sharedlib:
         "reachability mode must not write seed files")
 
 
-def test_sharedlib_symbolic_e2e(libtest_so: Path, tmp_path: Path):
+def test_sharedlib_symbolic_e2e(libtest_so: Path, tmp_path: Path) -> None:
     '''
     Symbolic mode: explore each exported function with fresh symbolic
     arguments and produce argument seeds. The budget is kept small
@@ -240,7 +242,7 @@ sharedlib:
     assert "Sharedlib seeds written" in result.stdout
 
 
-def test_sharedlib_pe_reachability_e2e(dll_fixture: Path, tmp_path: Path):
+def test_sharedlib_pe_reachability_e2e(dll_fixture: Path, tmp_path: Path) -> None:
     '''
     Reachability mode against the precompiled PE fixture testlib.dll
     (skipped when the artifact is absent): the report schema, export list,
@@ -286,7 +288,7 @@ sharedlib:
     assert "=== Shared Library Report ===" in result.stdout
 
 
-def test_sharedlib_socket_mutual_exclusion_e2e(libtest_so: Path, tmp_path: Path):
+def test_sharedlib_socket_mutual_exclusion_e2e(libtest_so: Path, tmp_path: Path) -> None:
     '''
     Enabling both `socket` and `sharedlib` in a single config is a validation
     error and must exit with the config error code (2).

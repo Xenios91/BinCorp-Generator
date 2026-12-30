@@ -11,9 +11,11 @@ transitively import angr, so the whole module is skipped when angr is
 unavailable.
 '''
 
+from __future__ import annotations
+
+import argparse
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -43,7 +45,7 @@ from bincorp_generator import (  # noqa: E402
 from sharedlib_analysis import SharedLibConfig  # noqa: E402
 
 
-def _valid_config(tmp_path: Path) -> dict:
+def _valid_config(tmp_path: Path) -> dict[str, object]:
     '''
     Returns a fully valid config mapping (no socket/sharedlib key). The
     binaryfile is a real file created in tmp_path so the existence check
@@ -60,12 +62,14 @@ def _valid_config(tmp_path: Path) -> dict:
     }
 
 
-def _cli_args(sharedlib=False, sharedlib_mode=None, sharedlib_arg_size=None,
-              sharedlib_arg_count=None, sharedlib_max_depth=None):
+def _cli_args(sharedlib: bool = False, sharedlib_mode: str | None = None,
+              sharedlib_arg_size: int | None = None,
+              sharedlib_arg_count: int | None = None,
+              sharedlib_max_depth: int | None = None) -> argparse.Namespace:
     '''
     Minimal CLI namespace matching the sharedlib-related flags from get_args().
     '''
-    return SimpleNamespace(
+    return argparse.Namespace(
         sharedlib=sharedlib,
         sharedlib_mode=sharedlib_mode,
         sharedlib_arg_size=sharedlib_arg_size,
@@ -78,7 +82,7 @@ def _cli_args(sharedlib=False, sharedlib_mode=None, sharedlib_arg_size=None,
 # from_config_dict: boolean sugar
 # ---------------------------------------------------------------------------
 
-def test_from_config_dict_true_gives_defaulted_enabled_config():
+def test_from_config_dict_true_gives_defaulted_enabled_config() -> None:
     '''sharedlib: true gives a defaulted, enabled SharedLibConfig.'''
     cfg = SharedLibConfig.from_config_dict(True)
     assert isinstance(cfg, SharedLibConfig)
@@ -89,13 +93,13 @@ def test_from_config_dict_true_gives_defaulted_enabled_config():
     assert cfg.max_depth == -1
 
 
-def test_from_config_dict_false_and_none_give_none():
+def test_from_config_dict_false_and_none_give_none() -> None:
     '''False and None normalize to None.'''
     assert SharedLibConfig.from_config_dict(False) is None
     assert SharedLibConfig.from_config_dict(None) is None
 
 
-def test_from_config_dict_non_bool_non_mapping_raises():
+def test_from_config_dict_non_bool_non_mapping_raises() -> None:
     '''A non-bool, non-mapping value raises ValueError.'''
     for bad in ("sharedlib", 42, 1.5, ["symbolic"]):
         try:
@@ -110,7 +114,7 @@ def test_from_config_dict_non_bool_non_mapping_raises():
 # from_config_dict: mapping form
 # ---------------------------------------------------------------------------
 
-def test_from_config_dict_full_mapping():
+def test_from_config_dict_full_mapping() -> None:
     '''A full sharedlib mapping is parsed into the config.'''
     cfg = SharedLibConfig.from_config_dict({
         "enabled": True,
@@ -119,6 +123,7 @@ def test_from_config_dict_full_mapping():
         "arg_count": 4,
         "max_depth": 3,
     })
+    assert isinstance(cfg, SharedLibConfig)
     assert cfg.enabled is True
     assert cfg.mode == "reachability"
     assert cfg.arg_size == 16
@@ -126,21 +131,22 @@ def test_from_config_dict_full_mapping():
     assert cfg.max_depth == 3
 
 
-def test_from_config_dict_mapping_defaults_enabled_true():
+def test_from_config_dict_mapping_defaults_enabled_true() -> None:
     '''A mapping without enabled defaults to enabled=True.'''
     cfg = SharedLibConfig.from_config_dict({"arg_size": 16})
+    assert isinstance(cfg, SharedLibConfig)
     assert cfg.enabled is True
     assert cfg.arg_size == 16
 
 
-def test_from_config_dict_explicit_enabled_false():
+def test_from_config_dict_explicit_enabled_false() -> None:
     '''An explicit enabled: False yields a disabled config, not None.'''
     cfg = SharedLibConfig.from_config_dict({"enabled": False})
     assert cfg is not None
     assert cfg.enabled is False
 
 
-def test_from_config_dict_bad_mode():
+def test_from_config_dict_bad_mode() -> None:
     '''An invalid mode raises ValueError.'''
     for bad in ("fuzzy", "SYMBOLIC", 1, None):
         try:
@@ -151,7 +157,7 @@ def test_from_config_dict_bad_mode():
             raise AssertionError(f"mode={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_bad_arg_size():
+def test_from_config_dict_bad_arg_size() -> None:
     '''An invalid arg_size raises ValueError.'''
     for bad in (0, -1, "8", True):
         try:
@@ -162,7 +168,7 @@ def test_from_config_dict_bad_arg_size():
             raise AssertionError(f"arg_size={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_bad_arg_count():
+def test_from_config_dict_bad_arg_count() -> None:
     '''An invalid arg_count raises ValueError.'''
     for bad in (0, -1, "6", True):
         try:
@@ -173,7 +179,7 @@ def test_from_config_dict_bad_arg_count():
             raise AssertionError(f"arg_count={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_bad_max_depth():
+def test_from_config_dict_bad_max_depth() -> None:
     '''An invalid max_depth raises ValueError.'''
     for bad in (-2, "3", True):
         try:
@@ -184,14 +190,17 @@ def test_from_config_dict_bad_max_depth():
             raise AssertionError(f"max_depth={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_max_depth_bounds_valid():
+def test_from_config_dict_max_depth_bounds_valid() -> None:
     '''max_depth values -1 (unlimited), 0, and positive are valid.'''
-    assert SharedLibConfig.from_config_dict({"max_depth": -1}).max_depth == -1
-    assert SharedLibConfig.from_config_dict({"max_depth": 0}).max_depth == 0
-    assert SharedLibConfig.from_config_dict({"max_depth": 5}).max_depth == 5
+    cfg = SharedLibConfig.from_config_dict({"max_depth": -1})
+    assert cfg is not None and cfg.max_depth == -1
+    cfg = SharedLibConfig.from_config_dict({"max_depth": 0})
+    assert cfg is not None and cfg.max_depth == 0
+    cfg = SharedLibConfig.from_config_dict({"max_depth": 5})
+    assert cfg is not None and cfg.max_depth == 5
 
 
-def test_from_config_dict_bad_enabled():
+def test_from_config_dict_bad_enabled() -> None:
     '''A non-bool enabled raises ValueError.'''
     for bad in ("yes", 1, 0):
         try:
@@ -202,7 +211,7 @@ def test_from_config_dict_bad_enabled():
             raise AssertionError(f"enabled={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_unknown_subkey_warns_not_raises():
+def test_from_config_dict_unknown_subkey_warns_not_raises() -> None:
     '''An unknown subkey warns but still builds the config.'''
     import warnings
     with warnings.catch_warnings(record=True) as caught:
@@ -216,14 +225,14 @@ def test_from_config_dict_unknown_subkey_warns_not_raises():
 # validate_config: sharedlib key
 # ---------------------------------------------------------------------------
 
-def test_sharedlib_key_missing_is_valid(tmp_path):
+def test_sharedlib_key_missing_is_valid(tmp_path: Path) -> None:
     '''No sharedlib key in the config is valid.'''
     errors, warnings = validate_config(_valid_config(tmp_path))
     assert errors == []
     assert warnings == []
 
 
-def test_sharedlib_true_valid(tmp_path):
+def test_sharedlib_true_valid(tmp_path: Path) -> None:
     '''sharedlib: true is valid.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = True
@@ -232,7 +241,7 @@ def test_sharedlib_true_valid(tmp_path):
     assert warnings == []
 
 
-def test_sharedlib_false_valid(tmp_path):
+def test_sharedlib_false_valid(tmp_path: Path) -> None:
     '''sharedlib: false is valid.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = False
@@ -241,7 +250,7 @@ def test_sharedlib_false_valid(tmp_path):
     assert warnings == []
 
 
-def test_sharedlib_null_valid(tmp_path):
+def test_sharedlib_null_valid(tmp_path: Path) -> None:
     '''sharedlib: null is valid.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = None
@@ -250,7 +259,7 @@ def test_sharedlib_null_valid(tmp_path):
     assert warnings == []
 
 
-def test_sharedlib_full_mapping_valid(tmp_path):
+def test_sharedlib_full_mapping_valid(tmp_path: Path) -> None:
     '''A full sharedlib mapping with valid values has no errors.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {
@@ -265,7 +274,7 @@ def test_sharedlib_full_mapping_valid(tmp_path):
     assert warnings == []
 
 
-def test_sharedlib_mapping_without_enabled_valid(tmp_path):
+def test_sharedlib_mapping_without_enabled_valid(tmp_path: Path) -> None:
     '''A sharedlib mapping without enabled is valid.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {"arg_size": 16}
@@ -274,7 +283,7 @@ def test_sharedlib_mapping_without_enabled_valid(tmp_path):
     assert warnings == []
 
 
-def test_sharedlib_not_bool_or_mapping(tmp_path):
+def test_sharedlib_not_bool_or_mapping(tmp_path: Path) -> None:
     '''A sharedlib value that is neither bool nor mapping is an error.'''
     for bad in ("true", 42, ["symbolic"], 1.5):
         config = _valid_config(tmp_path)
@@ -283,7 +292,7 @@ def test_sharedlib_not_bool_or_mapping(tmp_path):
         assert any("sharedlib" in e for e in errors), f"sharedlib={bad!r} should be invalid"
 
 
-def test_sharedlib_invalid_subvalues_are_config_errors(tmp_path):
+def test_sharedlib_invalid_subvalues_are_config_errors(tmp_path: Path) -> None:
     '''Each invalid sharedlib subvalue produces a config error.'''
     cases = {
         "bad mode": {"mode": "fuzzy"},
@@ -305,7 +314,7 @@ def test_sharedlib_invalid_subvalues_are_config_errors(tmp_path):
         assert any("sharedlib" in e for e in errors), f"{name}: error should mention 'sharedlib'"
 
 
-def test_sharedlib_unknown_subkey_warns_not_errors(tmp_path):
+def test_sharedlib_unknown_subkey_warns_not_errors(tmp_path: Path) -> None:
     '''An unknown sharedlib subkey warns but does not error.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {"some_future_key": 1}
@@ -314,7 +323,7 @@ def test_sharedlib_unknown_subkey_warns_not_errors(tmp_path):
     assert any("some_future_key" in w for w in warnings)
 
 
-def test_sharedlib_error_uses_config_exit_code():
+def test_sharedlib_error_uses_config_exit_code() -> None:
     '''Config errors use exit code 2, distinct from runtime errors.'''
     # Config errors must use exit code 2, distinct from runtime errors
     assert EXIT_CONFIG_ERROR == 2
@@ -324,7 +333,7 @@ def test_sharedlib_error_uses_config_exit_code():
 # mutual exclusion: socket and sharedlib cannot both be enabled
 # ---------------------------------------------------------------------------
 
-def test_socket_and_sharedlib_both_enabled_is_error(tmp_path):
+def test_socket_and_sharedlib_both_enabled_is_error(tmp_path: Path) -> None:
     '''Socket and sharedlib modes together are mutually exclusive.'''
     config = _valid_config(tmp_path)
     config["socket"] = True
@@ -333,7 +342,7 @@ def test_socket_and_sharedlib_both_enabled_is_error(tmp_path):
     assert any("socket and sharedlib modes are mutually exclusive" in e for e in errors)
 
 
-def test_socket_enabled_and_sharedlib_mapping_enabled_is_error(tmp_path):
+def test_socket_enabled_and_sharedlib_mapping_enabled_is_error(tmp_path: Path) -> None:
     '''An enabled socket mapping and an enabled sharedlib mapping are mutually exclusive.'''
     config = _valid_config(tmp_path)
     config["socket"] = {"enabled": True}
@@ -342,7 +351,7 @@ def test_socket_enabled_and_sharedlib_mapping_enabled_is_error(tmp_path):
     assert any("mutually exclusive" in e for e in errors)
 
 
-def test_socket_true_and_sharedlib_false_is_valid(tmp_path):
+def test_socket_true_and_sharedlib_false_is_valid(tmp_path: Path) -> None:
     '''socket: true with sharedlib: false is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = True
@@ -351,7 +360,7 @@ def test_socket_true_and_sharedlib_false_is_valid(tmp_path):
     assert errors == []
 
 
-def test_socket_false_and_sharedlib_true_is_valid(tmp_path):
+def test_socket_false_and_sharedlib_true_is_valid(tmp_path: Path) -> None:
     '''socket: false with sharedlib: true is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = False
@@ -360,7 +369,7 @@ def test_socket_false_and_sharedlib_true_is_valid(tmp_path):
     assert errors == []
 
 
-def test_socket_enabled_false_and_sharedlib_enabled_false_is_valid(tmp_path):
+def test_socket_enabled_false_and_sharedlib_enabled_false_is_valid(tmp_path: Path) -> None:
     '''Both modes explicitly disabled is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = {"enabled": False}
@@ -369,7 +378,7 @@ def test_socket_enabled_false_and_sharedlib_enabled_false_is_valid(tmp_path):
     assert errors == []
 
 
-def test_socket_only_enabled_is_valid(tmp_path):
+def test_socket_only_enabled_is_valid(tmp_path: Path) -> None:
     '''Socket mode without sharedlib mode is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = True
@@ -377,7 +386,7 @@ def test_socket_only_enabled_is_valid(tmp_path):
     assert errors == []
 
 
-def test_sharedlib_only_enabled_is_valid(tmp_path):
+def test_sharedlib_only_enabled_is_valid(tmp_path: Path) -> None:
     '''Sharedlib mode without socket mode is valid.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = True
@@ -389,13 +398,13 @@ def test_sharedlib_only_enabled_is_valid(tmp_path):
 # CLI flag interaction (_resolve_sharedlib_config)
 # ---------------------------------------------------------------------------
 
-def test_resolve_no_sharedlib_anywhere_gives_none(tmp_path):
+def test_resolve_no_sharedlib_anywhere_gives_none(tmp_path: Path) -> None:
     '''No sharedlib flags or config keys resolve to None.'''
     config = _valid_config(tmp_path)
     assert _resolve_sharedlib_config(_cli_args(), config) is None
 
 
-def test_resolve_config_true_enables_defaults(tmp_path):
+def test_resolve_config_true_enables_defaults(tmp_path: Path) -> None:
     '''sharedlib: true in the config enables sharedlib mode with defaults.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = True
@@ -408,21 +417,21 @@ def test_resolve_config_true_enables_defaults(tmp_path):
     assert cfg.mode == "symbolic"
 
 
-def test_resolve_config_false_gives_none(tmp_path):
+def test_resolve_config_false_gives_none(tmp_path: Path) -> None:
     '''sharedlib: false in the config resolves to None.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = False
     assert _resolve_sharedlib_config(_cli_args(), config) is None
 
 
-def test_resolve_config_enabled_false_gives_none(tmp_path):
+def test_resolve_config_enabled_false_gives_none(tmp_path: Path) -> None:
     '''sharedlib: {enabled: false} in the config resolves to None.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {"enabled": False, "arg_size": 16}
     assert _resolve_sharedlib_config(_cli_args(), config) is None
 
 
-def test_resolve_cli_sharedlib_forces_enabled(tmp_path):
+def test_resolve_cli_sharedlib_forces_enabled(tmp_path: Path) -> None:
     '''The --sharedlib CLI flag enables sharedlib mode with defaults.'''
     config = _valid_config(tmp_path)
     cfg = _resolve_sharedlib_config(_cli_args(sharedlib=True), config)
@@ -430,7 +439,7 @@ def test_resolve_cli_sharedlib_forces_enabled(tmp_path):
     assert cfg.enabled is True
 
 
-def test_resolve_cli_sharedlib_forces_enabled_over_config_false(tmp_path):
+def test_resolve_cli_sharedlib_forces_enabled_over_config_false(tmp_path: Path) -> None:
     '''The --sharedlib CLI flag forces sharedlib mode on even when the config says false.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = False
@@ -439,45 +448,50 @@ def test_resolve_cli_sharedlib_forces_enabled_over_config_false(tmp_path):
     assert cfg.enabled is True
 
 
-def test_resolve_cli_sharedlib_mode_override(tmp_path):
+def test_resolve_cli_sharedlib_mode_override(tmp_path: Path) -> None:
     '''The --sharedlib-mode CLI flag overrides the config-file mode.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {"mode": "symbolic"}
     cfg = _resolve_sharedlib_config(_cli_args(sharedlib_mode="reachability"), config)
+    assert cfg is not None
     assert cfg.mode == "reachability"
 
 
-def test_resolve_cli_sharedlib_arg_size_override(tmp_path):
+def test_resolve_cli_sharedlib_arg_size_override(tmp_path: Path) -> None:
     '''The sharedlib arg-size CLI flag overrides the config-file arg_size.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {"arg_size": 8}
     cfg = _resolve_sharedlib_config(_cli_args(sharedlib_arg_size=16), config)
+    assert cfg is not None
     assert cfg.arg_size == 16
 
 
-def test_resolve_cli_sharedlib_arg_count_override(tmp_path):
+def test_resolve_cli_sharedlib_arg_count_override(tmp_path: Path) -> None:
     '''The sharedlib arg-count CLI flag overrides the config-file arg_count.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {"arg_count": 6}
     cfg = _resolve_sharedlib_config(_cli_args(sharedlib_arg_count=4), config)
+    assert cfg is not None
     assert cfg.arg_count == 4
 
 
-def test_resolve_cli_sharedlib_max_depth_override(tmp_path):
+def test_resolve_cli_sharedlib_max_depth_override(tmp_path: Path) -> None:
     '''The sharedlib max-depth CLI flag overrides the config-file max_depth.'''
     config = _valid_config(tmp_path)
     config["sharedlib"] = {"max_depth": -1}
     cfg = _resolve_sharedlib_config(_cli_args(sharedlib_max_depth=3), config)
+    assert cfg is not None
     assert cfg.max_depth == 3
 
 
-def test_resolve_cli_overrides_apply_to_cli_enabled_sharedlib(tmp_path):
+def test_resolve_cli_overrides_apply_to_cli_enabled_sharedlib(tmp_path: Path) -> None:
     '''All CLI overrides apply to a CLI-enabled sharedlib.'''
     config = _valid_config(tmp_path)
     cfg = _resolve_sharedlib_config(
         _cli_args(sharedlib=True, sharedlib_mode="reachability",
                   sharedlib_arg_size=16, sharedlib_arg_count=4,
                   sharedlib_max_depth=2), config)
+    assert cfg is not None
     assert cfg.enabled is True
     assert cfg.mode == "reachability"
     assert cfg.arg_size == 16
@@ -485,7 +499,7 @@ def test_resolve_cli_overrides_apply_to_cli_enabled_sharedlib(tmp_path):
     assert cfg.max_depth == 2
 
 
-def test_resolve_cli_flags_without_sharedlib_enabled_do_nothing(tmp_path):
+def test_resolve_cli_flags_without_sharedlib_enabled_do_nothing(tmp_path: Path) -> None:
     '''Sharedlib CLI flags alone (no --sharedlib, no config) resolve to None.'''
     config = _valid_config(tmp_path)
     result = _resolve_sharedlib_config(

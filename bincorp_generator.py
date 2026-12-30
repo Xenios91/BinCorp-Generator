@@ -2,6 +2,8 @@
 Tool for generating binary executables corpus for dynamic analysis
 '''
 
+from __future__ import annotations
+
 __version__ = "0.1.0"
 
 import argparse
@@ -9,11 +11,11 @@ import logging
 import os
 import sys
 import warnings as _warnings
-from typing import Optional
+from typing import TypeGuard, TypeVar, cast
 
 import yaml
 
-from corpus_generator import ArgumentDetails, CorpusGenerator, default_cores
+from corpus_generator import ArgumentDetails, CorpusGenerator, Discovery, default_cores
 from path_analysis import PathConfig
 from sharedlib_analysis import SharedLibConfig
 from socket_analysis import SocketConfig
@@ -32,7 +34,7 @@ _KNOWN_KEYS = _REQUIRED_KEYS + ("stdin_size", "load_libs", "timeout", "max_steps
                                 "start_addr", "end_addr", "with_args")
 
 
-def get_args():
+def get_args() -> argparse.Namespace:
     '''
     Gets cli args for this tool. Returns the parsed `argparse.Namespace`.
     '''
@@ -141,20 +143,20 @@ def setup_logging(verbose: bool) -> None:
     logging.getLogger("claripy").setLevel(angr_level)
 
 
-def read_config(config_file_name: str) -> dict:
+def read_config(config_file_name: str) -> dict[str, object]:
     '''
     Opens the binary objects config file to read in details on how to parse it.
     Returns the parsed YAML as a dict. Raises `ValueError` when the file
     does not contain a YAML mapping.
     '''
-    with open(config_file_name, 'r', encoding='utf-8') as config_file:
+    with open(config_file_name, encoding='utf-8') as config_file:
         yaml_contents = yaml.safe_load(config_file)
         if not isinstance(yaml_contents, dict):
             raise ValueError(f"Config file {config_file_name} did not contain a valid YAML mapping")
         return yaml_contents
 
 
-def _is_int(value) -> bool:
+def _is_int(value: object) -> TypeGuard[int]:
     '''
     True for real ints. bool is excluded even though it subclasses int, so
     that e.g. `arg_count: true` is rejected.
@@ -162,7 +164,7 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def validate_config(config: dict) -> tuple[list[str], list[str]]:
+def validate_config(config: dict[str, object]) -> tuple[list[str], list[str]]:
     '''
     Validates the parsed config mapping.
 
@@ -276,7 +278,7 @@ def validate_config(config: dict) -> tuple[list[str], list[str]]:
     # -- path mode (start_addr / end_addr / with_args) -----------------------
     # These are top-level config keys (not nested under a mapping). Build a
     # sub-dict from whichever are present and normalize it via PathConfig.
-    path_subdict: dict = {}
+    path_subdict: dict[str, object] = {}
     for key in ("start_addr", "end_addr", "with_args"):
         if key in config and config[key] is not None:
             path_subdict[key] = config[key]
@@ -311,7 +313,7 @@ def validate_config(config: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
-def _mode_enabled(value) -> bool:
+def _mode_enabled(value: object) -> bool:
     '''
     True when a `socket`/`sharedlib` config value resolves to an enabled mode.
 
@@ -329,7 +331,7 @@ def _mode_enabled(value) -> bool:
     return False
 
 
-def _resolve_socket_config(args: argparse.Namespace, config: dict):
+def _resolve_socket_config(args: argparse.Namespace, config: dict[str, object]) -> SocketConfig | None:
     '''
     Resolves the effective socket config using CLI > config > default
     precedence:
@@ -340,7 +342,7 @@ def _resolve_socket_config(args: argparse.Namespace, config: dict):
 
     Returns a `SocketConfig`, or `None` when socket mode is disabled.
     '''
-    socket_config: Optional[SocketConfig] = None
+    socket_config: SocketConfig | None = None
     if args.socket:
         socket_config = SocketConfig()
     else:
@@ -361,7 +363,7 @@ def _resolve_socket_config(args: argparse.Namespace, config: dict):
     return socket_config
 
 
-def _resolve_sharedlib_config(args: argparse.Namespace, config: dict):
+def _resolve_sharedlib_config(args: argparse.Namespace, config: dict[str, object]) -> SharedLibConfig | None:
     '''
     Resolves the effective shared-library config using CLI > config > default
     precedence:
@@ -372,7 +374,7 @@ def _resolve_sharedlib_config(args: argparse.Namespace, config: dict):
 
     Returns a `SharedLibConfig`, or `None` when sharedlib mode is disabled.
     '''
-    sharedlib_config: Optional[SharedLibConfig] = None
+    sharedlib_config: SharedLibConfig | None = None
     if args.sharedlib:
         sharedlib_config = SharedLibConfig()
     else:
@@ -410,13 +412,13 @@ def _parse_addr(value: str) -> int:
     try:
         addr = int(text, 16) if text.lower().startswith("0x") else int(text, 10)
     except ValueError:
-        raise ValueError(f"invalid address: {value!r} (expected hex 0x... or decimal)")
+        raise ValueError(f"invalid address: {value!r} (expected hex 0x... or decimal)") from None
     if addr < 0:
         raise ValueError(f"address must be non-negative, got {value!r}")
     return addr
 
 
-def _resolve_path_config(args: argparse.Namespace, config: dict) -> Optional[PathConfig]:
+def _resolve_path_config(args: argparse.Namespace, config: dict[str, object]) -> PathConfig | None:
     '''
     Resolves the effective path config using CLI > config > default precedence:
       - if either `--start-addr` or `--end-addr` is provided, both must be and
@@ -442,7 +444,7 @@ def _resolve_path_config(args: argparse.Namespace, config: dict) -> Optional[Pat
             end_addr=_parse_addr(cli_end),
             with_args=cli_with_args)
 
-    path_subdict: dict = {}
+    path_subdict: dict[str, object] = {}
     for key in ("start_addr", "end_addr", "with_args"):
         if key in config and config[key] is not None:
             path_subdict[key] = config[key]
@@ -454,7 +456,7 @@ def _resolve_path_config(args: argparse.Namespace, config: dict) -> Optional[Pat
         return PathConfig.from_config_dict(path_subdict)
 
 
-def _print_logo():
+def _print_logo() -> None:
     '''
     Prints the ASCII-art banner for the tool.
     '''
@@ -480,7 +482,7 @@ def _run(args: argparse.Namespace) -> int:
     config_file_name: str = args.config
     logger.info("Loading config from %s...", config_file_name)
     try:
-        config: dict = read_config(config_file_name)
+        config: dict[str, object] = read_config(config_file_name)
     except FileNotFoundError:
         logger.error(
             "config file not found: %s (check the path; relative paths are "
@@ -499,28 +501,30 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_CONFIG_ERROR
 
     # CLI flags override config values when provided
-    def _opt(cli_value, config_key, default):
+    _T = TypeVar("_T")
+
+    def _opt(cli_value: _T | None, config_key: str, default: _T) -> _T:
         if cli_value is not None:
             return cli_value
         if config_key in config and config[config_key] is not None:
-            return config[config_key]
+            return cast(_T, config[config_key])
         return default
 
-    arg_count: int = config["arg_count"]
-    args_size: int = config["args_size"]
+    arg_count: int = cast(int, config["arg_count"])
+    args_size: int = cast(int, config["args_size"])
     args_list: list[ArgumentDetails] = [
         # Unique names so each argument is a distinct symbolic variable
         ArgumentDetails(args_size, f"arg{i}") for i in range(arg_count)
     ]
 
-    filename: str = config["binaryfile"]
-    discovery = config["discovery"]
-    max_offsets: int = config["max_offsets"]
-    stdin_size = _opt(args.stdin_size, "stdin_size", 256)
-    load_libs = _opt(None, "load_libs", True)
-    timeout = _opt(args.timeout, "timeout", 300)
-    max_steps = _opt(args.max_steps, "max_steps", 100000)
-    output_dir = _opt(args.output_dir, "output_dir", None)
+    filename: str = cast(str, config["binaryfile"])
+    discovery: Discovery = cast("Discovery", config["discovery"])
+    max_offsets: int = cast(int, config["max_offsets"])
+    stdin_size: int = _opt(args.stdin_size, "stdin_size", 256)
+    load_libs: bool = _opt(None, "load_libs", True)
+    timeout: int | float = _opt(args.timeout, "timeout", 300)
+    max_steps: int | float = _opt(args.max_steps, "max_steps", 100000)
+    output_dir: str | None = _opt(args.output_dir, "output_dir", None)
     socket_config = _resolve_socket_config(args, config)
     sharedlib_config = _resolve_sharedlib_config(args, config)
 
@@ -579,14 +583,14 @@ def _run(args: argparse.Namespace) -> int:
     # the flag is not given.
     cores = args.cores if args.cores is not None else default_cores()
 
-    for flag, value in (
+    for flag, num in (
         ("--timeout", timeout),
         ("--max-steps", max_steps),
     ):
-        if value is not None and (isinstance(value, bool)
-                                  or not isinstance(value, (int, float))
-                                  or value <= 0):
-            logger.error("%s must be a number > 0, got %r", flag, value)
+        if num is not None and (isinstance(num, bool)
+                                or not isinstance(num, (int, float))
+                                or num <= 0):
+            logger.error("%s must be a number > 0, got %r", flag, num)
             return EXIT_CONFIG_ERROR
 
     if path_config is not None:
@@ -607,7 +611,8 @@ def _run(args: argparse.Namespace) -> int:
         generator: CorpusGenerator = CorpusGenerator(
             filename, args_list, max_offsets, discovery,
             stdin_size=stdin_size, load_libs=load_libs,
-            timeout=timeout, max_steps=max_steps, output_dir=output_dir,
+            timeout=cast(int, timeout), max_steps=cast(int, max_steps),
+            output_dir=output_dir,
             arch=args.arch, num_finds=args.num_finds,
             cores=cores,
             socket_config=socket_config,

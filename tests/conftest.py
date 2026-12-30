@@ -5,11 +5,17 @@ The fixture binary is built once per session (session scope) with gcc.
 Tests that require gcc or angr are skipped when those tools are missing.
 '''
 
+from __future__ import annotations
+
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    import angr
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -42,7 +48,7 @@ def _gcc_available() -> bool:
     return shutil.which("gcc") is not None
 
 
-def _require_gcc():
+def _require_gcc() -> None:
     '''
     Skips the calling test when gcc is not available.
     '''
@@ -50,7 +56,7 @@ def _require_gcc():
         pytest.skip("gcc is not available; cannot build the fixture binary")
 
 
-def _require_angr():
+def _require_angr() -> None:
     '''
     Skips the calling test when angr is not available.
     '''
@@ -100,7 +106,7 @@ def socket_server() -> Path:
 
 
 @pytest.fixture(scope="session")
-def angr_project(fixture_binary) -> "object":
+def angr_project(fixture_binary: Path) -> "angr.Project":
     '''
     Loads the fixture binary into a single shared angr Project (session scope)
     so CFG analysis is only done once. Skips when angr is unavailable.
@@ -113,7 +119,7 @@ def angr_project(fixture_binary) -> "object":
 
 
 @pytest.fixture(scope="session")
-def socket_project(socket_server) -> "object":
+def socket_project(socket_server: Path) -> "angr.Project":
     '''
     Loads the socket server fixture into a single shared angr Project
     (session scope) so CFG analysis is only done once. Skips when angr is
@@ -127,21 +133,21 @@ def socket_project(socket_server) -> "object":
 
 
 @pytest.fixture(scope="session")
-def angr_cfg(angr_project):
+def angr_cfg(angr_project: "angr.Project") -> "angr.analyses.CFGFast":
     '''
     Shared CFGFast analysis for the fixture project.
     '''
-    cfg = angr_project.analyses.CFGFast()
+    cfg = angr_project.analyses.CFGFast()  # type: ignore[operator]
     cfg.normalize()
     return cfg
 
 
 @pytest.fixture(scope="session")
-def socket_cfg(socket_project):
+def socket_cfg(socket_project: "angr.Project") -> "angr.analyses.CFGFast":
     '''
     Shared CFGFast analysis for the socket server project.
     '''
-    cfg = socket_project.analyses.CFGFast()
+    cfg = socket_project.analyses.CFGFast()  # type: ignore[operator]
     cfg.normalize()
     return cfg
 
@@ -169,7 +175,7 @@ def complex_paths_binary() -> Path:
 
 
 @pytest.fixture(scope="session")
-def complex_paths_project(complex_paths_binary) -> "object":
+def complex_paths_project(complex_paths_binary: Path) -> "angr.Project":
     '''
     Loads the complex_paths fixture into a single shared angr Project
     (session scope) so CFG analysis is only done once. Skips when angr is
@@ -183,11 +189,11 @@ def complex_paths_project(complex_paths_binary) -> "object":
 
 
 @pytest.fixture(scope="session")
-def complex_paths_cfg(complex_paths_project):
+def complex_paths_cfg(complex_paths_project: "angr.Project") -> "angr.analyses.CFGFast":
     '''
     Shared CFGFast analysis for the complex_paths project.
     '''
-    cfg = complex_paths_project.analyses.CFGFast()
+    cfg = complex_paths_project.analyses.CFGFast()  # type: ignore[operator]
     cfg.normalize()
     return cfg
 
@@ -214,7 +220,7 @@ def libtest_so() -> Path:
 
 
 @pytest.fixture(scope="session")
-def sharedlib_project(libtest_so) -> "object":
+def sharedlib_project(libtest_so: Path) -> "angr.Project":
     '''
     Loads the libtest.so fixture into a single shared angr Project (session
     scope) so CFG analysis is only done once. Skips when angr is unavailable.
@@ -227,14 +233,14 @@ def sharedlib_project(libtest_so) -> "object":
 
 
 @pytest.fixture(scope="session")
-def sharedlib_cfg(sharedlib_project):
+def sharedlib_cfg(sharedlib_project: "angr.Project") -> "angr.analyses.CFGFast":
     '''
     Shared CFGFast analysis for the shared library project, registered as the
     project's shared CFG so the sharedlib analysis reuses it.
     '''
     from socket_analysis import register_shared_cfg
 
-    cfg = sharedlib_project.analyses.CFGFast()
+    cfg = sharedlib_project.analyses.CFGFast()  # type: ignore[operator]
     cfg.normalize()
     register_shared_cfg(sharedlib_project, cfg)
     return cfg

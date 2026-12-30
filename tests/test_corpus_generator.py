@@ -9,14 +9,22 @@ code paths, plus targeted unit tests of the individual helper methods.
 Skipped when gcc or angr is unavailable.
 '''
 
+from __future__ import annotations
+
 import json
 import logging
 import sys
 import time
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
+
+if TYPE_CHECKING:
+    import angr
+    import claripy
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -57,7 +65,8 @@ from socket_analysis import (  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def branch_generator(fixture_binary, tmp_path_factory):
+def branch_generator(fixture_binary: Path,
+                     tmp_path_factory: pytest.TempPathFactory) -> CorpusGenerator:
     '''
     A CorpusGenerator for the branch_prog fixture in non-socket mode
     (function discovery), built once per module.
@@ -72,7 +81,8 @@ def branch_generator(fixture_binary, tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def socket_generator(socket_server, tmp_path_factory):
+def socket_generator(socket_server: Path,
+                     tmp_path_factory: pytest.TempPathFactory) -> CorpusGenerator:
     '''
     A CorpusGenerator for the socket_server fixture with socket mode enabled
     in reachability mode (the default), built once per module.
@@ -87,7 +97,8 @@ def socket_generator(socket_server, tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def sharedlib_generator(libtest_so, tmp_path_factory):
+def sharedlib_generator(libtest_so: Path,
+                        tmp_path_factory: pytest.TempPathFactory) -> CorpusGenerator:
     '''
     A CorpusGenerator for the libtest.so fixture with sharedlib mode enabled
     in reachability mode, built once per module.
@@ -101,7 +112,7 @@ def sharedlib_generator(libtest_so, tmp_path_factory):
         sharedlib_config=SharedLibConfig(mode="reachability"))
 
 
-def _bare(**attrs) -> CorpusGenerator:
+def _bare(**attrs: object) -> CorpusGenerator:
     '''
     Creates a CorpusGenerator instance without running __init__ (so no angr
     Project is loaded) and sets the given attributes. Used to unit-test the
@@ -127,11 +138,11 @@ class _FakeStdinFile:
     `read` returns.
     '''
 
-    def __init__(self, pos, data):
+    def __init__(self, pos: int, data: bytes) -> None:
         self.pos = pos
         self._data = data
 
-    def read(self, offset, size):
+    def read(self, offset: int, size: int) -> tuple[bytes, None, None]:
         return self._data, None, None
 
 
@@ -140,7 +151,7 @@ class _FakeSolver:
     Stand-in for the claripy solver whose `eval` returns values as-is.
     '''
 
-    def eval(self, value, cast_to=None):
+    def eval(self, value: object, cast_to: type | None = None) -> object:
         return value
 
 
@@ -150,7 +161,7 @@ class _FakeStateWithStdin:
     `_FakeSolver`, for testing `_consumed_stdin` in isolation.
     '''
 
-    def __init__(self, pos, data):
+    def __init__(self, pos: int, data: bytes) -> None:
         self.posix = SimpleNamespace(stdin=_FakeStdinFile(pos, data))
         self.solver = _FakeSolver()
 
@@ -161,7 +172,8 @@ class _FakeFoundState:
     argv/stdin bytes, and a fake `history.block_count`.
     '''
 
-    def __init__(self, addr, argv_bytes, stdin_bytes, block_count=10):
+    def __init__(self, addr: int, argv_bytes: list[bytes], stdin_bytes: bytes,
+                 block_count: int = 10) -> None:
         self.addr = addr
         self._argv = argv_bytes
         self._stdin = stdin_bytes
@@ -177,7 +189,7 @@ class _FakeSocketState:
     `history.block_count`.
     '''
 
-    def __init__(self, addr, socket_bytes, block_count=10):
+    def __init__(self, addr: int, socket_bytes: bytes, block_count: int = 10) -> None:
         self.addr = addr
         self._socket_bytes = socket_bytes
         self.socket_reads = [socket_bytes]
@@ -193,18 +205,19 @@ class _FakeSharedlibState:
     `arg_bvs` passed to the method are plain bytes objects.
     '''
 
-    def __init__(self, addr, block_count=10):
+    def __init__(self, addr: int, block_count: int = 10) -> None:
         self.addr = addr
         self.history = SimpleNamespace(block_count=block_count)
         self.solver = _FakeSolver()
 
 
-def _fake_simgr(states):
+def _fake_simgr(states: Sequence[object]) -> "angr.sim_manager.SimulationManager":
     '''
     Builds a minimal simulation-manager stand-in whose `found` stash holds
     the given states.
     '''
-    return SimpleNamespace(stashes={"found": list(states)})
+    return cast("angr.sim_manager.SimulationManager",
+                SimpleNamespace(stashes={"found": list(states)}))
 
 
 class _RecordingExecutor:
@@ -215,24 +228,25 @@ class _RecordingExecutor:
     real threads.
     '''
 
-    last_max_workers = None
+    last_max_workers: int | None = None
 
-    def __init__(self, max_workers=None):
+    def __init__(self, max_workers: int | None = None) -> None:
         self.max_workers = max_workers
         _RecordingExecutor.last_max_workers = max_workers
 
-    def __enter__(self):
+    def __enter__(self) -> "_RecordingExecutor":
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> Literal[False]:
         return False
 
-    def map(self, func, items):
+    def map(self, func: Callable[[object], object],
+            items: list[object]) -> list[object]:
         return [func(item) for item in items]
 
 
 @pytest.fixture(autouse=True)
-def _reset_recording_executor():
+def _reset_recording_executor() -> Iterator[None]:
     '''
     Resets the shared `last_max_workers` sentinel before each test so the
     "serial path never spawns a pool" assertions are not polluted by a value
@@ -246,50 +260,52 @@ def _reset_recording_executor():
 # Timer / StepLimiter exploration techniques
 # ---------------------------------------------------------------------------
 
-def test_timer_is_exploration_technique():
+def test_timer_is_exploration_technique() -> None:
     '''Timer and StepLimiter are angr ExplorationTechniques.'''
     assert isinstance(Timer(1.0), ExplorationTechnique)
     assert isinstance(StepLimiter(1), ExplorationTechnique)
 
 
-def test_timer_complete_false_before_setup():
+def test_timer_complete_false_before_setup() -> None:
     '''complete() is False before setup() has been called.'''
     timer = Timer(1.0)
-    assert timer.complete(None) is False
+    assert timer.complete(cast("angr.sim_manager.SimulationManager", None)) is False
 
 
-def test_timer_not_complete_within_timeout():
+def test_timer_not_complete_within_timeout() -> None:
     '''complete() stays False while the timeout has not elapsed.'''
     timer = Timer(60.0)
-    timer.setup(None)
-    assert timer.complete(None) is False
+    timer.setup(cast("angr.sim_manager.SimulationManager", None))
+    assert timer.complete(cast("angr.sim_manager.SimulationManager", None)) is False
 
 
-def test_timer_complete_after_timeout():
+def test_timer_complete_after_timeout() -> None:
     '''complete() becomes True once the timeout has elapsed.'''
     timer = Timer(0.01)
-    timer.setup(None)
+    timer.setup(cast("angr.sim_manager.SimulationManager", None))
     time.sleep(0.02)
-    assert timer.complete(None) is True
+    assert timer.complete(cast("angr.sim_manager.SimulationManager", None)) is True
 
 
-def test_step_limiter_counts_steps():
+def test_step_limiter_counts_steps() -> None:
     '''StepLimiter completes after the configured number of steps and forwards step kwargs.'''
     class _FakeSimgr:
-        def __init__(self):
-            self.stepped = []
+        def __init__(self) -> None:
+            self.stepped: list[tuple[object, dict[str, object]]] = []
 
-        def step_state(self, state, **kwargs):
+        def step_state(self, state: object, **kwargs: object) -> bool:
             self.stepped.append((state, kwargs))
             return True
 
     simgr = _FakeSimgr()
     limiter = StepLimiter(2)
-    assert limiter.complete(simgr) is False
-    limiter.step_state(simgr, "state1")
-    assert limiter.complete(simgr) is False
-    limiter.step_state(simgr, "state2", extra=1)
-    assert limiter.complete(simgr) is True
+    assert limiter.complete(cast("angr.sim_manager.SimulationManager", simgr)) is False
+    limiter.step_state(cast("angr.sim_manager.SimulationManager", simgr),
+                       cast("angr.SimState", "state1"))
+    assert limiter.complete(cast("angr.sim_manager.SimulationManager", simgr)) is False
+    limiter.step_state(cast("angr.sim_manager.SimulationManager", simgr),
+                       cast("angr.SimState", "state2"), extra=1)
+    assert limiter.complete(cast("angr.sim_manager.SimulationManager", simgr)) is True
     assert simgr.stepped == [("state1", {}), ("state2", {"extra": 1})]
 
 
@@ -297,14 +313,14 @@ def test_step_limiter_counts_steps():
 # ArgumentDetails
 # ---------------------------------------------------------------------------
 
-def test_argument_details_defaults():
+def test_argument_details_defaults() -> None:
     '''ArgumentDetails defaults: name "arg" and the given size.'''
     arg = ArgumentDetails(4)
     assert arg.arg_name == "arg"
     assert arg.argument_size == 4
 
 
-def test_argument_details_get_arg():
+def test_argument_details_get_arg() -> None:
     '''get_arg() returns a fresh symbolic bit-vector sized to the argument.'''
     arg = ArgumentDetails(4, "arg0")
     bv = arg.get_arg()
@@ -317,7 +333,7 @@ def test_argument_details_get_arg():
 # CorpusGenerator.__init__
 # ---------------------------------------------------------------------------
 
-def test_init_function_discovery(branch_generator):
+def test_init_function_discovery(branch_generator: CorpusGenerator) -> None:
     '''Function discovery initializes all generator state and discovers targets.'''
     gen = branch_generator
     assert gen.filename
@@ -342,7 +358,7 @@ def test_init_function_discovery(branch_generator):
     assert gen.cfg is not None
 
 
-def test_init_basic_block_discovery(fixture_binary):
+def test_init_basic_block_discovery(fixture_binary: Path) -> None:
     '''Basic-block discovery finds the basic-block offsets.'''
     gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
                           discovery="basic_block", load_libs=False)
@@ -350,21 +366,22 @@ def test_init_basic_block_discovery(fixture_binary):
     assert all(isinstance(o, int) for o in gen.offsets)
 
 
-def test_init_offset_list_discovery(fixture_binary):
+def test_init_offset_list_discovery(fixture_binary: Path) -> None:
     '''An explicit offset list is used verbatim as the targets.'''
     gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
                           discovery=[0x401000, 0x401010], load_libs=False)
     assert gen.offsets == [0x401000, 0x401010]
 
 
-def test_init_invalid_discovery_raises(fixture_binary):
+def test_init_invalid_discovery_raises(fixture_binary: Path) -> None:
     '''An invalid discovery type raises on construction.'''
     with pytest.raises(Exception, match="Invalid discovery type"):
         CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
-                        discovery=42, load_libs=False)
+                        discovery=42,  # type: ignore[arg-type]
+                        load_libs=False)
 
 
-def test_init_with_arch(fixture_binary):
+def test_init_with_arch(fixture_binary: Path) -> None:
     '''A given arch is honored by the angr project.'''
     gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
                           discovery="function", load_libs=False, arch="x86_64")
@@ -373,7 +390,7 @@ def test_init_with_arch(fixture_binary):
     assert gen.project.arch.name == "AMD64"
 
 
-def test_init_socket_config_installs_hooks(socket_generator):
+def test_init_socket_config_installs_hooks(socket_generator: CorpusGenerator) -> None:
     '''A socket config installs the socket hooks at init time.'''
     gen = socket_generator
     assert gen.socket_config is not None
@@ -388,26 +405,26 @@ def test_init_socket_config_installs_hooks(socket_generator):
 # _select_targets
 # ---------------------------------------------------------------------------
 
-def test_select_targets_caps_at_max_offsets():
+def test_select_targets_caps_at_max_offsets() -> None:
     '''_select_targets caps the target list at max_offsets.'''
     gen = _bare(offsets=[1, 2, 3, 4, 5], max_offsets=3)
     assert gen._select_targets() == [1, 2, 3]
 
 
 @pytest.mark.parametrize("max_offsets", [-1, 0, None])
-def test_select_targets_unlimited(max_offsets):
+def test_select_targets_unlimited(max_offsets: int | None) -> None:
     '''Unlimited max_offsets (-1/0/None) keeps all offsets.'''
     gen = _bare(offsets=[1, 2, 3], max_offsets=max_offsets)
     assert gen._select_targets() == [1, 2, 3]
 
 
-def test_select_targets_cap_larger_than_offsets():
+def test_select_targets_cap_larger_than_offsets() -> None:
     '''A cap larger than the offset list keeps all offsets.'''
     gen = _bare(offsets=[1, 2], max_offsets=10)
     assert gen._select_targets() == [1, 2]
 
 
-def test_select_targets_excludes_entry_address(branch_generator):
+def test_select_targets_excludes_entry_address(branch_generator: CorpusGenerator) -> None:
     '''
     The binary's entry address is excluded from the standard pipeline's find
     targets. The entry state starts at the entry address, so angr would stash
@@ -430,7 +447,7 @@ def test_select_targets_excludes_entry_address(branch_generator):
     assert all(t in gen.offsets for t in targets)
 
 
-def test_select_targets_keeps_only_leaf_functions(branch_generator):
+def test_select_targets_keeps_only_leaf_functions(branch_generator: CorpusGenerator) -> None:
     '''
     In function-discovery mode the find targets must be exactly the leaf
     functions of the main body: the four branch functions. `main` (which calls
@@ -452,39 +469,41 @@ def test_select_targets_keeps_only_leaf_functions(branch_generator):
 # _consumed_stdin
 # ---------------------------------------------------------------------------
 
-def test_consumed_stdin_returns_read_bytes():
+def test_consumed_stdin_returns_read_bytes() -> None:
     '''_consumed_stdin returns the bytes consumed by the state.'''
     gen = _bare()
-    assert gen._consumed_stdin(_FakeStateWithStdin(5, b"hello")) == b"hello"
+    assert gen._consumed_stdin(
+        cast("angr.SimState", _FakeStateWithStdin(5, b"hello"))) == b"hello"
 
 
-def test_consumed_stdin_empty_when_pos_zero():
+def test_consumed_stdin_empty_when_pos_zero() -> None:
     '''No bytes consumed (pos == 0) yields an empty result.'''
     gen = _bare()
-    assert gen._consumed_stdin(_FakeStateWithStdin(0, b"hello")) == b""
+    assert gen._consumed_stdin(
+        cast("angr.SimState", _FakeStateWithStdin(0, b"hello"))) == b""
 
 
-def test_consumed_stdin_empty_on_error():
+def test_consumed_stdin_empty_on_error() -> None:
     '''A state whose stdin read fails yields an empty result.'''
     gen = _bare()
 
     class _BrokenState:
         solver = _FakeSolver()
 
-    assert gen._consumed_stdin(_BrokenState()) == b""
+    assert gen._consumed_stdin(cast("angr.SimState", _BrokenState())) == b""
 
 
 # ---------------------------------------------------------------------------
 # _resolve_output_dir
 # ---------------------------------------------------------------------------
 
-def test_resolve_output_dir_uses_configured_dir():
+def test_resolve_output_dir_uses_configured_dir() -> None:
     '''A configured output_dir is used as-is.'''
     gen = _bare(output_dir="/custom/out")
     assert gen._resolve_output_dir() == "/custom/out"
 
 
-def test_resolve_output_dir_defaults_next_to_binary(tmp_path):
+def test_resolve_output_dir_defaults_next_to_binary(tmp_path: Path) -> None:
     '''The default output dir is <binary>_corpus next to the binary.'''
     binary = tmp_path / "prog"
     gen = _bare(filename=str(binary), output_dir=None)
@@ -495,7 +514,7 @@ def test_resolve_output_dir_defaults_next_to_binary(tmp_path):
 # _write_seeds
 # ---------------------------------------------------------------------------
 
-def test_write_seeds(tmp_path):
+def test_write_seeds(tmp_path: Path) -> None:
     '''_write_seeds writes the seed files and the manifest.'''
     out = tmp_path / "out"
     gen = _bare(filename="/tmp/prog", output_dir=str(out))
@@ -520,7 +539,7 @@ def test_write_seeds(tmp_path):
     assert manifest["seeds"][1]["stdin"] == ""
 
 
-def test_write_seeds_empty(tmp_path):
+def test_write_seeds_empty(tmp_path: Path) -> None:
     '''An empty seed list writes a manifest with no seed files.'''
     out = tmp_path / "out"
     gen = _bare(filename="/tmp/prog", output_dir=str(out))
@@ -535,7 +554,7 @@ def test_write_seeds_empty(tmp_path):
 # _report_coverage
 # ---------------------------------------------------------------------------
 
-def test_report_coverage(caplog):
+def test_report_coverage(caplog: pytest.LogCaptureFixture) -> None:
     '''The coverage report logs the expected summary lines.'''
     gen = _bare(offsets=[1, 2, 3, 4], _targets=[0x100, 0x200])
     with caplog.at_level(logging.INFO, logger="corpus_generator"):
@@ -557,33 +576,34 @@ def test_report_coverage(caplog):
 # _release_simgr
 # ---------------------------------------------------------------------------
 
-def test_release_simgr_clears_stashes():
+def test_release_simgr_clears_stashes() -> None:
     '''_release_simgr empties the simgr stashes.'''
     class _FakeSimgr:
-        def __init__(self):
+        def __init__(self) -> None:
             self.stashes = {"active": [1, 2], "found": [3]}
 
     simgr = _FakeSimgr()
-    _bare()._release_simgr(simgr)
+    _bare()._release_simgr(cast("angr.sim_manager.SimulationManager", simgr))
     assert simgr.stashes["active"] == []
     assert simgr.stashes["found"] == []
 
 
-def test_release_simgr_ignores_errors():
+def test_release_simgr_ignores_errors() -> None:
     '''_release_simgr swallows errors from a broken simgr.'''
     class _BrokenSimgr:
         @property
-        def stashes(self):
+        def stashes(self) -> dict[str, list[object]]:
             raise RuntimeError("boom")
 
-    _bare()._release_simgr(_BrokenSimgr())  # must not raise
+    _bare()._release_simgr(
+        cast("angr.sim_manager.SimulationManager", _BrokenSimgr()))  # must not raise
 
 
 # ---------------------------------------------------------------------------
 # _extract_seeds
 # ---------------------------------------------------------------------------
 
-def test_extract_seeds_basic():
+def test_extract_seeds_basic() -> None:
     '''_extract_seeds builds seed dicts from found states.'''
     gen = _bare(arg_list=["prog", b"aa", b"bb"], num_finds=None)
     states = [
@@ -604,7 +624,7 @@ def test_extract_seeds_basic():
     assert seeds[1]["seed"] == b"aabb"
 
 
-def test_extract_seeds_respects_num_finds():
+def test_extract_seeds_respects_num_finds() -> None:
     '''num_finds caps the number of extracted seeds.'''
     gen = _bare(arg_list=["prog", b"aa"], num_finds=1)
     states = [_FakeFoundState(0x100, [b"aa"], b""),
@@ -614,14 +634,14 @@ def test_extract_seeds_respects_num_finds():
     assert seeds[0]["target"] == 0x100
 
 
-def test_extract_seeds_num_finds_zero():
+def test_extract_seeds_num_finds_zero() -> None:
     '''num_finds=0 extracts no seeds.'''
     gen = _bare(arg_list=["prog", b"aa"], num_finds=0)
     states = [_FakeFoundState(0x100, [b"aa"], b"")]
     assert gen._extract_seeds(_fake_simgr(states)) == []
 
 
-def test_extract_seeds_deduplicates():
+def test_extract_seeds_deduplicates() -> None:
     '''Identical seeds (same target and bytes) are deduplicated.'''
     gen = _bare(arg_list=["prog", b"aa"], num_finds=None)
     states = [_FakeFoundState(0x100, [b"aa"], b""),
@@ -635,25 +655,26 @@ def test_extract_seeds_deduplicates():
 # default_cores / cores / _parallel_map
 # ---------------------------------------------------------------------------
 
-def test_default_cores_from_cpu_count(monkeypatch):
+def test_default_cores_from_cpu_count(monkeypatch: pytest.MonkeyPatch) -> None:
     '''default_cores() is os.cpu_count() + 1.'''
     monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: 8)
     assert default_cores() == 9
 
 
-def test_default_cores_fallback_when_cpu_count_none(monkeypatch):
+def test_default_cores_fallback_when_cpu_count_none(monkeypatch: pytest.MonkeyPatch) -> None:
     '''default_cores() falls back to 2 when os.cpu_count() is None.'''
     monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: None)
     assert default_cores() == 2
 
 
-def test_default_cores_fallback_when_cpu_count_zero(monkeypatch):
+def test_default_cores_fallback_when_cpu_count_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     '''default_cores() falls back to 2 when os.cpu_count() reports 0.'''
     monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: 0)
     assert default_cores() == 2
 
 
-def test_init_cores_default(monkeypatch, fixture_binary):
+def test_init_cores_default(monkeypatch: pytest.MonkeyPatch,
+                            fixture_binary: Path) -> None:
     '''Omitting cores resolves to the platform default (cpu_count + 1).'''
     monkeypatch.setattr("corpus_generator.os.cpu_count", lambda: 8)
     gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
@@ -661,14 +682,14 @@ def test_init_cores_default(monkeypatch, fixture_binary):
     assert gen.cores == 9
 
 
-def test_init_cores_explicit(fixture_binary):
+def test_init_cores_explicit(fixture_binary: Path) -> None:
     '''An explicit cores value is used verbatim.'''
     gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
                           discovery=[0x401000], load_libs=False, cores=3)
     assert gen.cores == 3
 
 
-def test_parallel_map_sizes_pool_to_cores(monkeypatch):
+def test_parallel_map_sizes_pool_to_cores(monkeypatch: pytest.MonkeyPatch) -> None:
     '''_parallel_map builds a pool with max_workers == self.cores.'''
     gen = _bare(cores=4)
     monkeypatch.setattr("corpus_generator.ThreadPoolExecutor", _RecordingExecutor)
@@ -676,21 +697,21 @@ def test_parallel_map_sizes_pool_to_cores(monkeypatch):
     assert _RecordingExecutor.last_max_workers == 4
 
 
-def test_parallel_map_serial_when_cores_one():
+def test_parallel_map_serial_when_cores_one() -> None:
     '''cores <= 1 degrades to a serial comprehension (no pool).'''
     gen = _bare(cores=1)
     assert gen._parallel_map(lambda x: x * 2, [1, 2, 3]) == [2, 4, 6]
     assert _RecordingExecutor.last_max_workers is None
 
 
-def test_parallel_map_serial_when_empty():
+def test_parallel_map_serial_when_empty() -> None:
     '''An empty item list never spawns a pool.'''
     gen = _bare(cores=4)
     assert gen._parallel_map(lambda x: x, []) == []
     assert _RecordingExecutor.last_max_workers is None
 
 
-def test_extract_seeds_uses_cores_pool(monkeypatch):
+def test_extract_seeds_uses_cores_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     '''_extract_seeds parallelizes the per-state work across self.cores.'''
     gen = _bare(arg_list=["prog", b"aa"], num_finds=None, cores=3)
     monkeypatch.setattr("corpus_generator.ThreadPoolExecutor", _RecordingExecutor)
@@ -711,7 +732,7 @@ def test_extract_seeds_uses_cores_pool(monkeypatch):
 # _extract_socket_seeds
 # ---------------------------------------------------------------------------
 
-def test_extract_socket_seeds_basic():
+def test_extract_socket_seeds_basic() -> None:
     '''_extract_socket_seeds builds socket seed dicts with function names.'''
     gen = _bare(num_finds=None)
     states = [_FakeSocketState(0x100, b"abc"), _FakeSocketState(0x200, b"xyz")]
@@ -726,7 +747,7 @@ def test_extract_socket_seeds_basic():
     assert seeds[1]["function"] == hex(0x200)
 
 
-def test_extract_socket_seeds_deduplicates():
+def test_extract_socket_seeds_deduplicates() -> None:
     '''Identical socket seeds are deduplicated.'''
     gen = _bare(num_finds=None)
     states = [_FakeSocketState(0x100, b"abc"), _FakeSocketState(0x100, b"abc")]
@@ -734,7 +755,7 @@ def test_extract_socket_seeds_deduplicates():
     assert len(seeds) == 1
 
 
-def test_extract_socket_seeds_respects_num_finds():
+def test_extract_socket_seeds_respects_num_finds() -> None:
     '''num_finds caps the number of socket seeds.'''
     gen = _bare(num_finds=1)
     states = [_FakeSocketState(0x100, b"abc"), _FakeSocketState(0x200, b"xyz")]
@@ -747,7 +768,7 @@ def test_extract_socket_seeds_respects_num_finds():
 # _write_socket_seeds
 # ---------------------------------------------------------------------------
 
-def test_write_socket_seeds(tmp_path):
+def test_write_socket_seeds(tmp_path: Path) -> None:
     '''_write_socket_seeds writes socket seed files and the manifest.'''
     out = tmp_path / "out"
     gen = _bare(filename="/tmp/prog", output_dir=str(out))
@@ -771,7 +792,7 @@ def test_write_socket_seeds(tmp_path):
     assert manifest["socket_seeds"][0]["path_length"] == 12
 
 
-def test_write_socket_seeds_empty(tmp_path):
+def test_write_socket_seeds_empty(tmp_path: Path) -> None:
     '''An empty socket seed list writes a manifest with no seed files.'''
     out = tmp_path / "out"
     gen = _bare(filename="/tmp/prog", output_dir=str(out))
@@ -786,7 +807,7 @@ def test_write_socket_seeds_empty(tmp_path):
 # _report_socket_reachability
 # ---------------------------------------------------------------------------
 
-def test_report_socket_reachability_without_seeds(caplog):
+def test_report_socket_reachability_without_seeds(caplog: pytest.LogCaptureFixture) -> None:
     '''The reachability report logs entries, reached, and unreachable functions.'''
     gen = _bare()
     entries = [SocketEntryFunction("main", "0x401000", ["0x401050"])]
@@ -807,13 +828,13 @@ def test_report_socket_reachability_without_seeds(caplog):
     assert "Output directory      : /out" in text
 
 
-def test_report_socket_reachability_with_seeds(caplog):
+def test_report_socket_reachability_with_seeds(caplog: pytest.LogCaptureFixture) -> None:
     '''The reachability report includes seed and manifest lines when seeds exist.'''
     gen = _bare()
     entries = [SocketEntryFunction("main", "0x401000", ["0x401050"])]
     reachable = [FunctionRef("handle_alpha", "0x401100"),
                  FunctionRef("handle_beta", "0x401150")]
-    not_reachable = []
+    not_reachable: list[FunctionRef] = []
     seeds = [{"target": 0x401100, "file": "socket_seed_0000.bin"}]
     with caplog.at_level(logging.INFO, logger="corpus_generator"):
         gen._report_socket_reachability(entries, reachable, not_reachable,
@@ -831,7 +852,7 @@ def test_report_socket_reachability_with_seeds(caplog):
 # _explore_bin / _explore_socket_bin (no-targets branches)
 # ---------------------------------------------------------------------------
 
-def test_explore_bin_no_targets(fixture_binary):
+def test_explore_bin_no_targets(fixture_binary: Path) -> None:
     '''_explore_bin with no targets leaves one active state and no found states.'''
     gen = CorpusGenerator(str(fixture_binary), [], max_offsets=-1,
                           discovery=[], load_libs=False,
@@ -843,7 +864,7 @@ def test_explore_bin_no_targets(fixture_binary):
     assert len(simgr.stashes.get("found", [])) == 0
 
 
-def test_explore_socket_bin_no_targets(socket_generator):
+def test_explore_socket_bin_no_targets(socket_generator: CorpusGenerator) -> None:
     '''_explore_socket_bin with no targets leaves one active state.'''
     simgr = socket_generator._explore_socket_bin([])
     assert len(simgr.stashes.get("active", [])) == 1
@@ -854,7 +875,8 @@ def test_explore_socket_bin_no_targets(socket_generator):
 # _run_socket_reachability (static pass, no symbolic execution)
 # ---------------------------------------------------------------------------
 
-def test_run_socket_reachability(socket_generator, tmp_path):
+def test_run_socket_reachability(socket_generator: CorpusGenerator,
+                                 tmp_path: Path) -> None:
     '''The static socket reachability pass writes socket_report.json.'''
     out_dir = tmp_path / "reach_unit"
     socket_generator.output_dir = str(out_dir)
@@ -872,7 +894,8 @@ def test_run_socket_reachability(socket_generator, tmp_path):
 # generate_corpus: full in-process runs
 # ---------------------------------------------------------------------------
 
-def test_generate_corpus_non_socket(fixture_binary, tmp_path):
+def test_generate_corpus_non_socket(fixture_binary: Path,
+                                    tmp_path: Path) -> None:
     '''
     Full in-process non-socket run: explore, extract seeds, write the
     manifest, and report coverage.
@@ -915,7 +938,8 @@ def test_generate_corpus_non_socket(fixture_binary, tmp_path):
             assert addr not in gen._targets, f"{name} must not be a find target"
 
 
-def test_generate_corpus_socket_reachability_mode(socket_generator, tmp_path):
+def test_generate_corpus_socket_reachability_mode(socket_generator: CorpusGenerator,
+                                                  tmp_path: Path) -> None:
     '''
     Full in-process socket run in reachability mode (static only, no
     symbolic exploration).
@@ -938,7 +962,8 @@ def test_generate_corpus_socket_reachability_mode(socket_generator, tmp_path):
     assert not any(out_dir.glob("seed_*.bin"))
 
 
-def test_generate_corpus_socket_symbolic(socket_server, tmp_path):
+def test_generate_corpus_socket_symbolic(socket_server: Path,
+                                         tmp_path: Path) -> None:
     '''
     Full in-process socket run in symbolic mode: hooked symbolic reads,
     socket-stream seeds, manifest socket_seeds section, report seeds section.
@@ -966,7 +991,7 @@ def test_generate_corpus_socket_symbolic(socket_server, tmp_path):
         assert (out_dir / entry["file"]).is_file()
 
     # Each dispatch handler has a seed starting with its dispatch byte
-    seeds_by_function = {}
+    seeds_by_function: dict[str, list[Any]] = {}
     for seed in report["seeds"]:
         seeds_by_function.setdefault(seed["function"], []).append(seed)
     for handler, first_byte in (("handle_alpha", "61"),
@@ -990,40 +1015,37 @@ class _FakeRegs:
     Stand-in for `state.regs`: records register assignments by name.
     '''
 
-    def __init__(self):
-        self._values = {}
+    def __init__(self) -> None:
+        self._values: dict[str, object] = {}
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: object) -> None:
         if name.startswith("_"):
             object.__setattr__(self, name, value)
         else:
             self._values[name] = value
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> object:
         if name.startswith("_"):
             raise AttributeError(name)
         return self._values.get(name)
 
     @property
-    def values(self):
+    def values(self) -> dict[str, object]:
         return dict(self._values)
 
 
 class _FakeStateForArgs:
     '''
     Minimal state for `_place_args`/`_setup_stack` tests: a named arch, a
-    `_FakeRegs`, a memory store log, and a stack-push log.
+    `_FakeRegs`, and a memory store log.
     '''
 
-    def __init__(self, arch_name="AMD64", bits=64):
-        self.arch = SimpleNamespace(name=arch_name, bits=bits)
-        self.regs = _FakeRegs()
-        self._stored = []
-        self._pushed = []
+    memory: _FakeMemory
 
-    def stack_push(self, value, end=False):
-        self._pushed.append(value)
-        return len(self._pushed)
+    def __init__(self, arch_name: str = "AMD64", bits: int = 64) -> None:
+        self.arch = SimpleNamespace(name=arch_name, bits=bits, bytes=bits // 8)
+        self.regs = _FakeRegs()
+        self._stored: list[tuple[int, "claripy.ast.bv.BV"]] = []
 
 
 class _FakeMemory:
@@ -1031,56 +1053,66 @@ class _FakeMemory:
     Stand-in for `state.memory` that records `store` calls.
     '''
 
-    def __init__(self, owner):
+    def __init__(self, owner: _FakeStateForArgs) -> None:
         self._owner = owner
 
-    def store(self, addr, value):
+    def store(self, addr: int, value: "claripy.ast.bv.BV",
+              size: int | None = None) -> None:
         self._owner._stored.append((addr, value))
 
 
-def test_place_args_amd64_registers():
+def test_place_args_amd64_registers() -> None:
     '''AMD64 arguments go into the calling-convention registers.'''
     gen = _bare()
     state = _FakeStateForArgs("AMD64")
     state.memory = _FakeMemory(state)
     bvs = [f"bv{i}" for i in range(4)]
-    gen._place_args(state, bvs)
+    gen._place_args(cast("angr.SimState", state),
+                    cast("list[claripy.ast.bv.BV]", bvs))
     assert state.regs.values == {
         "rdi": "bv0", "rsi": "bv1", "rdx": "bv2", "rcx": "bv3"}
-    assert state._pushed == []
+    assert state._stored == []
 
 
-def test_place_args_amd64_overflow_uses_stack():
+def test_place_args_amd64_overflow_uses_stack() -> None:
     '''AMD64 arguments beyond the register window are pushed onto the stack.'''
     gen = _bare()
     state = _FakeStateForArgs("AMD64")
     state.memory = _FakeMemory(state)
+    gen._setup_stack(cast("angr.SimState", state), 0x401129)
+    sp0 = state.regs.sp
     bvs = [f"bv{i}" for i in range(8)]
-    gen._place_args(state, bvs)
-    assert state.regs.values == {
+    gen._place_args(cast("angr.SimState", state),
+                    cast("list[claripy.ast.bv.BV]", bvs))
+    regs_values = state.regs.values
+    regs_values.pop("sp")  # set by _setup_stack; asserted separately below
+    assert regs_values == {
         "rdi": "bv0", "rsi": "bv1", "rdx": "bv2",
         "rcx": "bv3", "r8": "bv4", "r9": "bv5"}
-    # The two arguments beyond the register window go on the stack, in order.
-    assert state._pushed == ["bv6", "bv7"]
+    # The two arguments beyond the register window are placed on the stack
+    # just above the dummy return address, in argument order.
+    assert state._stored[-2:] == [(sp0, "bv6"), (sp0 + 8, "bv7")]
+    assert state.regs.sp == sp0 + 16
 
 
-def test_place_args_arm64_registers():
+def test_place_args_arm64_registers() -> None:
     '''ARM64 arguments go into the x0/x1/x2 registers.'''
     gen = _bare()
     state = _FakeStateForArgs("ARM64", bits=64)
     state.memory = _FakeMemory(state)
     bvs = [f"bv{i}" for i in range(3)]
-    gen._place_args(state, bvs)
+    gen._place_args(cast("angr.SimState", state),
+                    cast("list[claripy.ast.bv.BV]", bvs))
     assert state.regs.values == {"x0": "bv0", "x1": "bv1", "x2": "bv2"}
-    assert state._pushed == []
+    assert state._stored == []
 
 
-def test_setup_stack_points_sp_past_return_addr():
+def test_setup_stack_points_sp_past_return_addr() -> None:
     '''_setup_stack stores a dummy return address and points sp past it.'''
     gen = _bare()
     state = _FakeStateForArgs("AMD64")
     state.memory = _FakeMemory(state)
-    gen._setup_stack(state, 0x401129)
+    gen._setup_stack(cast("angr.SimState", state), 0x401129)
     assert len(state._stored) == 1
     addr, value = state._stored[0]
     # The stack base is derived from the architecture width (64-bit here).
@@ -1095,7 +1127,7 @@ def test_setup_stack_points_sp_past_return_addr():
 # Shared-library mode: _sharedlib_find_targets
 # ---------------------------------------------------------------------------
 
-def test_sharedlib_find_targets_function_discovery(sharedlib_generator):
+def test_sharedlib_find_targets_function_discovery(sharedlib_generator: CorpusGenerator) -> None:
     '''Function discovery targets exclude the export's own entry.'''
     gen = sharedlib_generator
     gen.discovery = "function"
@@ -1109,7 +1141,7 @@ def test_sharedlib_find_targets_function_discovery(sharedlib_generator):
     assert targets == [0x401115, 0x40118e]
 
 
-def test_sharedlib_find_targets_basic_block_endpoints(sharedlib_generator):
+def test_sharedlib_find_targets_basic_block_endpoints(sharedlib_generator: CorpusGenerator) -> None:
     '''Basic-block discovery targets are endpoint blocks, never branch points.'''
     gen = sharedlib_generator
     gen.discovery = "basic_block"
@@ -1132,7 +1164,7 @@ def test_sharedlib_find_targets_basic_block_endpoints(sharedlib_generator):
         assert len(list(gen.cfg.graph.successors(node))) <= 1
 
 
-def test_sharedlib_find_targets_respects_max_offsets(sharedlib_generator):
+def test_sharedlib_find_targets_respects_max_offsets(sharedlib_generator: CorpusGenerator) -> None:
     '''max_offsets caps the sharedlib target list.'''
     gen = sharedlib_generator
     gen.discovery = "basic_block"
@@ -1146,13 +1178,14 @@ def test_sharedlib_find_targets_respects_max_offsets(sharedlib_generator):
 # Shared-library mode: _extract_sharedlib_seeds
 # ---------------------------------------------------------------------------
 
-def test_extract_sharedlib_seeds_basic():
+def test_extract_sharedlib_seeds_basic() -> None:
     '''_extract_sharedlib_seeds builds sharedlib seed dicts.'''
     gen = _bare(num_finds=None, show_progress=False)
     arg_bvs = [b"\x00\x00\x00\x01", b"\x00\x00\x00\x02"]
     states = [_FakeSharedlibState(0x401136, block_count=3)]
     seeds = gen._extract_sharedlib_seeds(
-        _fake_simgr(states), arg_bvs, "classify", 0x401129)
+        _fake_simgr(states), cast("list[claripy.ast.bv.BV]", arg_bvs),
+        "classify", 0x401129)
     assert len(seeds) == 1
     seed = seeds[0]
     assert seed["export"] == "classify"
@@ -1163,38 +1196,42 @@ def test_extract_sharedlib_seeds_basic():
     assert seed["path_length"] == 3
 
 
-def test_extract_sharedlib_seeds_deduplicates():
+def test_extract_sharedlib_seeds_deduplicates() -> None:
     '''Identical sharedlib seeds are deduplicated; different targets are kept.'''
     gen = _bare(num_finds=None, show_progress=False)
     arg_bvs = [b"\x00\x00\x00\x01"]
     # Two states at the same address with the same argument bytes collapse.
     states = [_FakeSharedlibState(0x401136), _FakeSharedlibState(0x401136)]
     seeds = gen._extract_sharedlib_seeds(
-        _fake_simgr(states), arg_bvs, "classify", 0x401129)
+        _fake_simgr(states), cast("list[claripy.ast.bv.BV]", arg_bvs),
+        "classify", 0x401129)
     assert len(seeds) == 1
     # A different target address is kept even with the same bytes.
     states2 = [_FakeSharedlibState(0x401136), _FakeSharedlibState(0x401143)]
     seeds2 = gen._extract_sharedlib_seeds(
-        _fake_simgr(states2), arg_bvs, "classify", 0x401129)
+        _fake_simgr(states2), cast("list[claripy.ast.bv.BV]", arg_bvs),
+        "classify", 0x401129)
     assert len(seeds2) == 2
 
 
-def test_extract_sharedlib_seeds_respects_num_finds():
+def test_extract_sharedlib_seeds_respects_num_finds() -> None:
     '''num_finds caps the number of sharedlib seeds.'''
     gen = _bare(num_finds=1, show_progress=False)
     arg_bvs = [b"\x00\x00\x00\x01"]
     states = [_FakeSharedlibState(0x401136), _FakeSharedlibState(0x401143)]
     seeds = gen._extract_sharedlib_seeds(
-        _fake_simgr(states), arg_bvs, "classify", 0x401129)
+        _fake_simgr(states), cast("list[claripy.ast.bv.BV]", arg_bvs),
+        "classify", 0x401129)
     assert len(seeds) == 1
     assert seeds[0]["target"] == 0x401136
 
 
-def test_extract_sharedlib_seeds_empty():
+def test_extract_sharedlib_seeds_empty() -> None:
     '''No found states yield no sharedlib seeds.'''
     gen = _bare(num_finds=None, show_progress=False)
     seeds = gen._extract_sharedlib_seeds(
-        _fake_simgr([]), [b"\x00"], "orphan", 0x4011a8)
+        _fake_simgr([]), cast("list[claripy.ast.bv.BV]", [b"\x00"]),
+        "orphan", 0x4011a8)
     assert seeds == []
 
 
@@ -1202,7 +1239,7 @@ def test_extract_sharedlib_seeds_empty():
 # Shared-library mode: _write_sharedlib_seeds
 # ---------------------------------------------------------------------------
 
-def test_write_sharedlib_seeds(tmp_path):
+def test_write_sharedlib_seeds(tmp_path: Path) -> None:
     '''_write_sharedlib_seeds writes seed files and the manifest.'''
     out = tmp_path / "out"
     gen = _bare(filename="/tmp/lib.so", output_dir=str(out),
@@ -1231,7 +1268,7 @@ def test_write_sharedlib_seeds(tmp_path):
     assert entry["path_length"] == 3
 
 
-def test_write_sharedlib_seeds_empty(tmp_path):
+def test_write_sharedlib_seeds_empty(tmp_path: Path) -> None:
     '''An empty sharedlib seed list writes a manifest with no seed files.'''
     out = tmp_path / "out"
     gen = _bare(filename="/tmp/lib.so", output_dir=str(out),
@@ -1247,7 +1284,7 @@ def test_write_sharedlib_seeds_empty(tmp_path):
 # Shared-library mode: _report_sharedlib
 # ---------------------------------------------------------------------------
 
-def test_report_sharedlib_without_seeds(caplog):
+def test_report_sharedlib_without_seeds(caplog: pytest.LogCaptureFixture) -> None:
     '''The sharedlib report logs exports, reachability, and the report path.'''
     gen = _bare()
     exports = [ExportFunction("classify", "0x401129")]
@@ -1270,14 +1307,14 @@ def test_report_sharedlib_without_seeds(caplog):
     assert "Sharedlib seeds written" not in text
 
 
-def test_report_sharedlib_with_seeds(caplog):
+def test_report_sharedlib_with_seeds(caplog: pytest.LogCaptureFixture) -> None:
     '''The sharedlib report includes seed and manifest lines when seeds exist.'''
     gen = _bare()
     exports = [ExportFunction("classify", "0x401129")]
     per_export = {0x401129: [FunctionRef("classify", "0x401129")]}
     reachable = [FunctionRef("classify", "0x401129")]
-    not_reachable = []
-    seeds = [{"export": "classify", "file": "seed_0000.bin"}]
+    not_reachable: list[FunctionRef] = []
+    seeds: list[dict[str, object]] = [{"export": "classify", "file": "seed_0000.bin"}]
     with caplog.at_level(logging.INFO, logger="corpus_generator"):
         gen._report_sharedlib(exports, per_export, reachable, not_reachable,
                               "/out", "/out/sharedlib_report.json",
@@ -1292,7 +1329,8 @@ def test_report_sharedlib_with_seeds(caplog):
 # Shared-library mode: _run_sharedlib_reachability (static pass)
 # ---------------------------------------------------------------------------
 
-def test_run_sharedlib_reachability(sharedlib_generator, tmp_path):
+def test_run_sharedlib_reachability(sharedlib_generator: CorpusGenerator,
+                                    tmp_path: Path) -> None:
     '''The static sharedlib reachability pass writes sharedlib_report.json.'''
     out_dir = tmp_path / "reach_unit"
     sharedlib_generator.output_dir = str(out_dir)
@@ -1320,8 +1358,8 @@ def test_run_sharedlib_reachability(sharedlib_generator, tmp_path):
 # generate_corpus: shared-library dispatch
 # ---------------------------------------------------------------------------
 
-def test_generate_corpus_sharedlib_reachability_mode(sharedlib_generator,
-                                                     tmp_path):
+def test_generate_corpus_sharedlib_reachability_mode(sharedlib_generator: CorpusGenerator,
+                                                     tmp_path: Path) -> None:
     '''
     Full in-process sharedlib run in reachability mode (static only, no
     symbolic exploration).
@@ -1342,7 +1380,8 @@ def test_generate_corpus_sharedlib_reachability_mode(sharedlib_generator,
     assert not any(out_dir.glob("seed_*.bin"))
 
 
-def test_generate_corpus_sharedlib_symbolic(libtest_so, tmp_path):
+def test_generate_corpus_sharedlib_symbolic(libtest_so: Path,
+                                            tmp_path: Path) -> None:
     '''
     Full in-process sharedlib run in symbolic mode: per-export exploration,
     argument seeds, manifest seeds section, report seeds section.

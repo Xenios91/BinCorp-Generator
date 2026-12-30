@@ -9,9 +9,11 @@ transitively import angr, so the whole module is skipped when angr is
 unavailable.
 '''
 
+from __future__ import annotations
+
+import argparse
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -41,7 +43,7 @@ from bincorp_generator import (  # noqa: E402
 from socket_analysis import SocketConfig  # noqa: E402
 
 
-def _valid_config(tmp_path: Path) -> dict:
+def _valid_config(tmp_path: Path) -> dict[str, object]:
     '''
     Returns a fully valid config mapping (no socket key). The binaryfile is a
     real file created in tmp_path so the existence check passes.
@@ -57,11 +59,12 @@ def _valid_config(tmp_path: Path) -> dict:
     }
 
 
-def _cli_args(socket=False, socket_mode=None, socket_read_size=None):
+def _cli_args(socket: bool = False, socket_mode: str | None = None,
+              socket_read_size: int | None = None) -> argparse.Namespace:
     '''
     Minimal CLI namespace matching the socket-related flags from get_args().
     '''
-    return SimpleNamespace(
+    return argparse.Namespace(
         socket=socket,
         socket_mode=socket_mode,
         socket_read_size=socket_read_size,
@@ -72,7 +75,7 @@ def _cli_args(socket=False, socket_mode=None, socket_read_size=None):
 # from_config_dict: boolean sugar
 # ---------------------------------------------------------------------------
 
-def test_from_config_dict_true_gives_defaulted_enabled_config():
+def test_from_config_dict_true_gives_defaulted_enabled_config() -> None:
     '''socket: true gives a defaulted, enabled SocketConfig.'''
     cfg = SocketConfig.from_config_dict(True)
     assert isinstance(cfg, SocketConfig)
@@ -85,13 +88,13 @@ def test_from_config_dict_true_gives_defaulted_enabled_config():
     assert cfg.read_syms == ["recv", "recvfrom", "recvmsg"]
 
 
-def test_from_config_dict_false_and_none_give_none():
+def test_from_config_dict_false_and_none_give_none() -> None:
     '''False and None normalize to None.'''
     assert SocketConfig.from_config_dict(False) is None
     assert SocketConfig.from_config_dict(None) is None
 
 
-def test_from_config_dict_non_bool_non_mapping_raises():
+def test_from_config_dict_non_bool_non_mapping_raises() -> None:
     '''A non-bool, non-mapping value raises ValueError.'''
     for bad in ("socket", 42, 1.5, ["tcp"]):
         try:
@@ -106,7 +109,7 @@ def test_from_config_dict_non_bool_non_mapping_raises():
 # from_config_dict: mapping form
 # ---------------------------------------------------------------------------
 
-def test_from_config_dict_full_mapping():
+def test_from_config_dict_full_mapping() -> None:
     '''A full socket mapping is parsed into the config.'''
     cfg = SocketConfig.from_config_dict({
         "enabled": True,
@@ -117,6 +120,7 @@ def test_from_config_dict_full_mapping():
         "mode": "symbolic",
         "read_syms": ["recv"],
     })
+    assert isinstance(cfg, SocketConfig)
     assert cfg.enabled is True
     assert cfg.type == "udp"
     assert cfg.port == 8080
@@ -126,29 +130,31 @@ def test_from_config_dict_full_mapping():
     assert cfg.read_syms == ["recv"]
 
 
-def test_from_config_dict_mapping_defaults_enabled_true():
+def test_from_config_dict_mapping_defaults_enabled_true() -> None:
     '''A mapping without enabled defaults to enabled=True.'''
     cfg = SocketConfig.from_config_dict({"port": 8080})
+    assert isinstance(cfg, SocketConfig)
     assert cfg.enabled is True
     assert cfg.port == 8080
 
 
-def test_from_config_dict_explicit_enabled_false():
+def test_from_config_dict_explicit_enabled_false() -> None:
     '''An explicit enabled: False yields a disabled config, not None.'''
     cfg = SocketConfig.from_config_dict({"enabled": False})
     assert cfg is not None
     assert cfg.enabled is False
 
 
-def test_from_config_dict_read_syms_copied():
+def test_from_config_dict_read_syms_copied() -> None:
     '''read_syms is copied, not aliased.'''
     syms = ["recv", "recvfrom"]
     cfg = SocketConfig.from_config_dict({"read_syms": syms})
     syms.append("mutated")
+    assert cfg is not None
     assert cfg.read_syms == ["recv", "recvfrom"]
 
 
-def test_from_config_dict_bad_type():
+def test_from_config_dict_bad_type() -> None:
     '''An invalid socket type raises ValueError.'''
     for bad in ("http", "TCP", 8080, None):
         try:
@@ -159,7 +165,7 @@ def test_from_config_dict_bad_type():
             raise AssertionError(f"type={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_port_out_of_range():
+def test_from_config_dict_port_out_of_range() -> None:
     '''A port out of range (or wrong type) raises ValueError.'''
     for bad in (-1, 65536, "8080", True):
         try:
@@ -170,13 +176,15 @@ def test_from_config_dict_port_out_of_range():
             raise AssertionError(f"port={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_port_bounds_valid():
+def test_from_config_dict_port_bounds_valid() -> None:
     '''Port boundaries 0 and 65535 are valid.'''
-    assert SocketConfig.from_config_dict({"port": 0}).port == 0
-    assert SocketConfig.from_config_dict({"port": 65535}).port == 65535
+    cfg = SocketConfig.from_config_dict({"port": 0})
+    assert cfg is not None and cfg.port == 0
+    cfg = SocketConfig.from_config_dict({"port": 65535})
+    assert cfg is not None and cfg.port == 65535
 
 
-def test_from_config_dict_read_size_invalid():
+def test_from_config_dict_read_size_invalid() -> None:
     '''An invalid read_size raises ValueError.'''
     for bad in (0, -1, "1024", True):
         try:
@@ -187,7 +195,7 @@ def test_from_config_dict_read_size_invalid():
             raise AssertionError(f"read_size={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_max_reads_invalid():
+def test_from_config_dict_max_reads_invalid() -> None:
     '''An invalid max_reads raises ValueError.'''
     for bad in (0, -1, "8", True):
         try:
@@ -198,7 +206,7 @@ def test_from_config_dict_max_reads_invalid():
             raise AssertionError(f"max_reads={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_bad_mode():
+def test_from_config_dict_bad_mode() -> None:
     '''An invalid mode raises ValueError.'''
     for bad in ("fuzzy", "REACHABILITY", 1, None):
         try:
@@ -209,9 +217,10 @@ def test_from_config_dict_bad_mode():
             raise AssertionError(f"mode={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_read_syms_invalid():
+def test_from_config_dict_read_syms_invalid() -> None:
     '''An invalid read_syms value raises ValueError.'''
-    for bad in ([], "recv", 42, None):
+    bad_values: list[object] = [[], "recv", 42, None]
+    for bad in bad_values:
         try:
             SocketConfig.from_config_dict({"read_syms": bad})
         except ValueError:
@@ -220,7 +229,7 @@ def test_from_config_dict_read_syms_invalid():
             raise AssertionError(f"read_syms={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_read_syms_non_string_entry():
+def test_from_config_dict_read_syms_non_string_entry() -> None:
     '''A non-string read_syms entry raises ValueError.'''
     for bad in (["recv", 42], [""], [None], ["  "]):
         try:
@@ -231,7 +240,7 @@ def test_from_config_dict_read_syms_non_string_entry():
             raise AssertionError(f"read_syms={bad!r} should raise ValueError")
 
 
-def test_from_config_dict_bad_enabled():
+def test_from_config_dict_bad_enabled() -> None:
     '''A non-bool enabled raises ValueError.'''
     for bad in ("yes", 1, 0):
         try:
@@ -246,14 +255,14 @@ def test_from_config_dict_bad_enabled():
 # validate_config: socket key
 # ---------------------------------------------------------------------------
 
-def test_socket_key_missing_is_valid(tmp_path):
+def test_socket_key_missing_is_valid(tmp_path: Path) -> None:
     '''No socket key in the config is valid.'''
     errors, warnings = validate_config(_valid_config(tmp_path))
     assert errors == []
     assert warnings == []
 
 
-def test_socket_true_valid(tmp_path):
+def test_socket_true_valid(tmp_path: Path) -> None:
     '''socket: true is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = True
@@ -262,7 +271,7 @@ def test_socket_true_valid(tmp_path):
     assert warnings == []
 
 
-def test_socket_false_valid(tmp_path):
+def test_socket_false_valid(tmp_path: Path) -> None:
     '''socket: false is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = False
@@ -271,7 +280,7 @@ def test_socket_false_valid(tmp_path):
     assert warnings == []
 
 
-def test_socket_null_valid(tmp_path):
+def test_socket_null_valid(tmp_path: Path) -> None:
     '''socket: null is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = None
@@ -280,7 +289,7 @@ def test_socket_null_valid(tmp_path):
     assert warnings == []
 
 
-def test_socket_full_mapping_valid(tmp_path):
+def test_socket_full_mapping_valid(tmp_path: Path) -> None:
     '''A full socket mapping with valid values has no errors.'''
     config = _valid_config(tmp_path)
     config["socket"] = {
@@ -297,7 +306,7 @@ def test_socket_full_mapping_valid(tmp_path):
     assert warnings == []
 
 
-def test_socket_mapping_without_enabled_valid(tmp_path):
+def test_socket_mapping_without_enabled_valid(tmp_path: Path) -> None:
     '''A socket mapping without enabled is valid.'''
     config = _valid_config(tmp_path)
     config["socket"] = {"port": 9000}
@@ -306,7 +315,7 @@ def test_socket_mapping_without_enabled_valid(tmp_path):
     assert warnings == []
 
 
-def test_socket_not_bool_or_mapping(tmp_path):
+def test_socket_not_bool_or_mapping(tmp_path: Path) -> None:
     '''A socket value that is neither bool nor mapping is an error.'''
     for bad in ("true", 42, ["tcp"], 1.5):
         config = _valid_config(tmp_path)
@@ -315,7 +324,7 @@ def test_socket_not_bool_or_mapping(tmp_path):
         assert any("socket" in e for e in errors), f"socket={bad!r} should be invalid"
 
 
-def test_socket_invalid_subvalues_are_config_errors(tmp_path):
+def test_socket_invalid_subvalues_are_config_errors(tmp_path: Path) -> None:
     '''Each invalid socket subvalue produces a config error.'''
     cases = {
         "bad type": {"type": "http"},
@@ -339,7 +348,7 @@ def test_socket_invalid_subvalues_are_config_errors(tmp_path):
         assert any("socket" in e for e in errors), f"{name}: error should mention 'socket'"
 
 
-def test_socket_unknown_subkey_warns_not_errors(tmp_path):
+def test_socket_unknown_subkey_warns_not_errors(tmp_path: Path) -> None:
     '''An unknown socket subkey warns but does not error.'''
     config = _valid_config(tmp_path)
     config["socket"] = {"some_future_key": 1}
@@ -348,7 +357,7 @@ def test_socket_unknown_subkey_warns_not_errors(tmp_path):
     assert any("some_future_key" in w for w in warnings)
 
 
-def test_socket_error_uses_config_exit_code():
+def test_socket_error_uses_config_exit_code() -> None:
     '''Config errors use exit code 2, distinct from runtime errors.'''
     # Config errors must use exit code 2, distinct from runtime errors
     assert EXIT_CONFIG_ERROR == 2
@@ -358,13 +367,13 @@ def test_socket_error_uses_config_exit_code():
 # CLI flag interaction (_resolve_socket_config)
 # ---------------------------------------------------------------------------
 
-def test_resolve_no_socket_anywhere_gives_none(tmp_path):
+def test_resolve_no_socket_anywhere_gives_none(tmp_path: Path) -> None:
     '''No socket flags or config keys resolve to None.'''
     config = _valid_config(tmp_path)
     assert _resolve_socket_config(_cli_args(), config) is None
 
 
-def test_resolve_config_true_enables_defaults(tmp_path):
+def test_resolve_config_true_enables_defaults(tmp_path: Path) -> None:
     '''socket: true in the config enables socket mode with defaults.'''
     config = _valid_config(tmp_path)
     config["socket"] = True
@@ -375,21 +384,21 @@ def test_resolve_config_true_enables_defaults(tmp_path):
     assert cfg.mode == "reachability"
 
 
-def test_resolve_config_false_gives_none(tmp_path):
+def test_resolve_config_false_gives_none(tmp_path: Path) -> None:
     '''socket: false in the config resolves to None.'''
     config = _valid_config(tmp_path)
     config["socket"] = False
     assert _resolve_socket_config(_cli_args(), config) is None
 
 
-def test_resolve_config_enabled_false_gives_none(tmp_path):
+def test_resolve_config_enabled_false_gives_none(tmp_path: Path) -> None:
     '''socket: {enabled: false} in the config resolves to None.'''
     config = _valid_config(tmp_path)
     config["socket"] = {"enabled": False, "port": 8080}
     assert _resolve_socket_config(_cli_args(), config) is None
 
 
-def test_resolve_cli_socket_forces_enabled(tmp_path):
+def test_resolve_cli_socket_forces_enabled(tmp_path: Path) -> None:
     '''The --socket CLI flag enables socket mode with defaults.'''
     config = _valid_config(tmp_path)
     cfg = _resolve_socket_config(_cli_args(socket=True), config)
@@ -397,7 +406,7 @@ def test_resolve_cli_socket_forces_enabled(tmp_path):
     assert cfg.enabled is True
 
 
-def test_resolve_cli_socket_forces_enabled_over_config_false(tmp_path):
+def test_resolve_cli_socket_forces_enabled_over_config_false(tmp_path: Path) -> None:
     '''The --socket CLI flag forces socket mode on even when the config says false.'''
     config = _valid_config(tmp_path)
     config["socket"] = False
@@ -406,33 +415,36 @@ def test_resolve_cli_socket_forces_enabled_over_config_false(tmp_path):
     assert cfg.enabled is True
 
 
-def test_resolve_cli_socket_mode_override(tmp_path):
+def test_resolve_cli_socket_mode_override(tmp_path: Path) -> None:
     '''The --socket-mode CLI flag overrides the config-file mode.'''
     config = _valid_config(tmp_path)
     config["socket"] = {"mode": "reachability"}
     cfg = _resolve_socket_config(_cli_args(socket_mode="symbolic"), config)
+    assert cfg is not None
     assert cfg.mode == "symbolic"
 
 
-def test_resolve_cli_socket_read_size_override(tmp_path):
+def test_resolve_cli_socket_read_size_override(tmp_path: Path) -> None:
     '''The socket read-size CLI flag overrides the config-file read_size.'''
     config = _valid_config(tmp_path)
     config["socket"] = {"read_size": 1024}
     cfg = _resolve_socket_config(_cli_args(socket_read_size=64), config)
+    assert cfg is not None
     assert cfg.read_size == 64
 
 
-def test_resolve_cli_overrides_apply_to_cli_enabled_socket(tmp_path):
+def test_resolve_cli_overrides_apply_to_cli_enabled_socket(tmp_path: Path) -> None:
     '''CLI mode/read-size overrides apply to a CLI-enabled socket.'''
     config = _valid_config(tmp_path)
     cfg = _resolve_socket_config(
         _cli_args(socket=True, socket_mode="symbolic", socket_read_size=32), config)
+    assert cfg is not None
     assert cfg.enabled is True
     assert cfg.mode == "symbolic"
     assert cfg.read_size == 32
 
 
-def test_resolve_cli_flags_without_socket_enabled_do_nothing(tmp_path):
+def test_resolve_cli_flags_without_socket_enabled_do_nothing(tmp_path: Path) -> None:
     '''Socket CLI flags alone (no --socket, no config) resolve to None.'''
     config = _valid_config(tmp_path)
     result = _resolve_socket_config(

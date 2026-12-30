@@ -12,10 +12,13 @@ tool via subprocess, and verify the outputs.
 Skipped when gcc or angr is unavailable.
 '''
 
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,7 +41,7 @@ pytestmark = pytest.mark.skipif(
     not _angr_available(), reason="angr is not available")
 
 
-def test_socket_reachability_e2e(socket_server: Path, tmp_path: Path):
+def test_socket_reachability_e2e(socket_server: Path, tmp_path: Path) -> None:
     '''
     Reachability mode: a static-only pass that writes socket_report.json and
     the console report, with no manifest or seed files (no symbolic
@@ -119,7 +122,7 @@ socket:
         "reachability mode must not write seed files")
 
 
-def test_socket_symbolic_e2e(socket_server: Path, tmp_path: Path):
+def test_socket_symbolic_e2e(socket_server: Path, tmp_path: Path) -> None:
     '''
     Symbolic mode: explore with the hooked symbolic socket reads and produce
     socket-stream seeds. The budget is kept small (read_size 16, max_steps
@@ -202,7 +205,7 @@ socket:
 
     # The dispatch handlers are reached: each has a seed whose first byte is
     # the dispatch character ('a'/'b'/'c' = 0x61/0x62/0x63).
-    seeds_by_function = {}
+    seeds_by_function: dict[str, list[Any]] = {}
     for seed in seeds:
         seeds_by_function.setdefault(seed["function"], []).append(seed)
     for handler, first_byte in (("handle_alpha", "61"),

@@ -12,12 +12,18 @@ report.
 Skipped when gcc or angr is unavailable.
 '''
 
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    import angr
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -38,7 +44,8 @@ pytestmark = pytest.mark.skipif(
     not _angr_available(), reason="angr is not available")
 
 
-def test_end_to_end(fixture_binary: Path, angr_cfg, tmp_path: Path):
+def test_end_to_end(fixture_binary: Path, angr_cfg: "angr.analyses.CFGFast",
+                    tmp_path: Path) -> None:
     '''
     Default (non-socket) mode: run the tool on the branch_prog fixture and
     verify the seed files, the manifest, and the "Targets reached" coverage
@@ -124,7 +131,7 @@ output_dir: null
             f"argv[1][0]={seed[0]!r}, expected {chr(branch_bytes[name])!r}")
 
 
-def _func_addr(cfg, name: str) -> int:
+def _func_addr(cfg: "angr.analyses.CFGFast", name: str) -> int:
     '''
     Returns the entry address of the named function in the CFG, failing if the
     function is not found.
@@ -135,7 +142,7 @@ def _func_addr(cfg, name: str) -> int:
     pytest.fail(f"function {name!r} not found in CFG")
 
 
-def _run_tool(cfg_path: Path, out_dir: Path, extra: list[str]) -> subprocess.CompletedProcess:
+def _run_tool(cfg_path: Path, out_dir: Path, extra: list[str]) -> subprocess.CompletedProcess[str]:
     '''
     Runs the tool via subprocess with the given config, output dir, and extra
     CLI flags, returning the completed process.
@@ -170,8 +177,9 @@ output_dir: null
 """
 
 
-def test_end_to_end_reaches_branch_functions(fixture_binary: Path, angr_cfg,
-                                             tmp_path: Path):
+def test_end_to_end_reaches_branch_functions(fixture_binary: Path,
+                                             angr_cfg: "angr.analyses.CFGFast",
+                                             tmp_path: Path) -> None:
     '''
     Function discovery with an unlimited target cap must reach all four branch
     functions. The manifest's seed targets include every path_* address, each
@@ -216,7 +224,8 @@ def test_end_to_end_reaches_branch_functions(fixture_binary: Path, angr_cfg,
 
 
 def test_end_to_end_basic_block_captures_default_path(fixture_binary: Path,
-                                                      angr_cfg, tmp_path: Path):
+                                                      angr_cfg: "angr.analyses.CFGFast",
+                                                      tmp_path: Path) -> None:
     '''
     Basic-block discovery with an unlimited target cap.
 
@@ -264,8 +273,10 @@ def test_end_to_end_basic_block_captures_default_path(fixture_binary: Path,
     assert len(seed) >= 1, "basic_block seed is empty"
 
 
-def test_end_to_end_path_reachable(fixture_binary: Path, angr_project,
-                                   angr_cfg, tmp_path: Path):
+def test_end_to_end_path_reachable(fixture_binary: Path,
+                                   angr_project: "angr.Project",
+                                   angr_cfg: "angr.analyses.CFGFast",
+                                   tmp_path: Path) -> None:
     '''
     Path mode, reachable case: start at the entry point, end at `path_one`.
     Expects exit code 0, a `path_seed_0000.bin` seed, and a
@@ -303,8 +314,9 @@ def test_end_to_end_path_reachable(fixture_binary: Path, angr_project,
     assert manifest["seed_path"] == "path_seed_0000.bin"
 
 
-def test_end_to_end_path_unreachable(fixture_binary: Path, angr_cfg,
-                                     tmp_path: Path):
+def test_end_to_end_path_unreachable(fixture_binary: Path,
+                                     angr_cfg: "angr.analyses.CFGFast",
+                                     tmp_path: Path) -> None:
     '''
     Path mode, unreachable case: start at `path_one`, end at its sibling
     `path_two`. Expects exit code 3 (EXIT_NO_PATH) and a

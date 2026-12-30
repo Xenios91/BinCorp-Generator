@@ -15,11 +15,18 @@ in the CFG (a good "not possible" case).
 Function addresses are discovered at runtime from the CFG (the binary is
 recompiled by the fixture, so hard-coded addresses would be fragile).
 '''
+
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    import angr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -50,7 +57,8 @@ from path_analysis import (  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def path_generator(fixture_binary, tmp_path_factory):
+def path_generator(fixture_binary: Path,
+                   tmp_path_factory: pytest.TempPathFactory) -> CorpusGenerator:
     '''
     A CorpusGenerator for the branch_prog fixture with no mode enabled, built
     once per module. Each test sets `path_config` and `output_dir` before
@@ -66,7 +74,7 @@ def path_generator(fixture_binary, tmp_path_factory):
         show_progress=False)
 
 
-def _func_addr(cfg, name: str):
+def _func_addr(cfg: "angr.analyses.CFGFast", name: str) -> int:
     '''
     Returns the entry address of the named function in the CFG, failing the
     test if the function is not found.
@@ -77,15 +85,17 @@ def _func_addr(cfg, name: str):
     pytest.fail(f"function {name!r} not found in CFG")
 
 
-def _read_manifest(out_dir: Path) -> dict:
+def _read_manifest(out_dir: Path) -> dict[str, Any]:
     '''
     Reads and returns the `path_manifest.json` report from `out_dir`.
     '''
-    with open(out_dir / "path_manifest.json", "r", encoding="utf-8") as f:
+    with open(out_dir / "path_manifest.json", encoding="utf-8") as f:
         return json.load(f)
 
 
-def test_path_reachable_entry_to_path_one(path_generator, angr_cfg, tmp_path):
+def test_path_reachable_entry_to_path_one(path_generator: CorpusGenerator,
+                                          angr_cfg: "angr.analyses.CFGFast",
+                                          tmp_path: Path) -> None:
     '''
     Happy path: start at the binary's entry point and end at `path_one`.
     Because the start address equals `project.entry`, the pipeline builds a
@@ -128,7 +138,9 @@ def test_path_reachable_entry_to_path_one(path_generator, angr_cfg, tmp_path):
     assert manifest["seed_bytes"] == seed.hex()
 
 
-def test_path_unreachable_siblings(path_generator, angr_cfg, tmp_path):
+def test_path_unreachable_siblings(path_generator: CorpusGenerator,
+                                   angr_cfg: "angr.analyses.CFGFast",
+                                   tmp_path: Path) -> None:
     '''
     `path_one` and `path_two` are sibling leaf functions; there is no
     control-flow path between them. The static pre-check reports "not
@@ -158,7 +170,9 @@ def test_path_unreachable_siblings(path_generator, angr_cfg, tmp_path):
     assert not (out / "path_seed_0000.bin").exists()
 
 
-def test_path_unknown_end_address(path_generator, angr_cfg, tmp_path):
+def test_path_unknown_end_address(path_generator: CorpusGenerator,
+                                  angr_cfg: "angr.analyses.CFGFast",
+                                  tmp_path: Path) -> None:
     '''
     An end address that is not a known basic block is rejected by the static
     pre-check with a "not a known basic block" reason.
@@ -182,7 +196,8 @@ def test_path_unknown_end_address(path_generator, angr_cfg, tmp_path):
     assert manifest["end"] == hex(bogus)
 
 
-def test_path_start_equals_end(path_generator, tmp_path):
+def test_path_start_equals_end(path_generator: CorpusGenerator,
+                               tmp_path: Path) -> None:
     '''
     When start == end, the start state already satisfies the find condition,
     so the path is trivially reached (zero-length path).
@@ -205,7 +220,9 @@ def test_path_start_equals_end(path_generator, tmp_path):
     assert manifest["end"] == hex(entry)
 
 
-def test_path_blank_state_start_with_args(path_generator, angr_cfg, tmp_path):
+def test_path_blank_state_start_with_args(path_generator: CorpusGenerator,
+                                          angr_cfg: "angr.analyses.CFGFast",
+                                          tmp_path: Path) -> None:
     '''
     A start address inside `main` (not the entry point) uses a blank state
     with a usable stack and, with `with_args=True`, fresh symbolic arguments

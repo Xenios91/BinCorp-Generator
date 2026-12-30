@@ -18,13 +18,20 @@ bytes are solver-dependent and must not be asserted.
 Skipped when gcc or angr is unavailable.
 '''
 
+from __future__ import annotations
+
 import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    import angr
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -51,7 +58,7 @@ pytestmark = pytest.mark.skipif(
 # s0 = seed[8] (stdin[0]).
 _A0, _B0, _S0 = 0, 4, 8
 
-_LEAF_CONSTRAINTS: dict[str, list[tuple[int, object]]] = {
+_LEAF_CONSTRAINTS: dict[str, list[tuple[int, Callable[[int], bool]]]] = {
     "leaf_nul": [
         (_A0, lambda b: b == 0),
     ],
@@ -104,7 +111,7 @@ _LEAF_CONSTRAINTS: dict[str, list[tuple[int, object]]] = {
 }
 
 
-def _func_addr(cfg, name: str) -> int:
+def _func_addr(cfg: "angr.analyses.CFGFast", name: str) -> int:
     '''
     Returns the entry address of the named function in the CFG, failing if the
     function is not found.
@@ -115,7 +122,7 @@ def _func_addr(cfg, name: str) -> int:
     pytest.fail(f"function {name!r} not found in CFG")
 
 
-def _run_tool(cfg_path: Path, out_dir: Path, extra: list[str]) -> subprocess.CompletedProcess:
+def _run_tool(cfg_path: Path, out_dir: Path, extra: list[str]) -> subprocess.CompletedProcess[str]:
     '''
     Runs the tool via subprocess with the given config, output dir, and extra
     CLI flags, returning the completed process.
@@ -174,8 +181,8 @@ def _reached_addrs(log_text: str) -> set[int]:
 
 
 def test_complex_function_mode_finds_all_leaves(complex_paths_binary: Path,
-                                                complex_paths_cfg,
-                                                tmp_path: Path):
+                                                complex_paths_cfg: "angr.analyses.CFGFast",
+                                                tmp_path: Path) -> None:
     '''
     PRIMARY: function discovery with an unlimited target cap must drive the
     program to every one of the 12 leaf functions, and each written seed's
@@ -264,8 +271,9 @@ def test_complex_function_mode_finds_all_leaves(complex_paths_binary: Path,
             f"({all_addr_to_name.get(t)!r}) is not a leaf function")
 
 
-def test_complex_basic_block_runs(complex_paths_binary: Path, complex_paths_cfg,
-                                  tmp_path: Path):
+def test_complex_basic_block_runs(complex_paths_binary: Path,
+                                  complex_paths_cfg: "angr.analyses.CFGFast",
+                                  tmp_path: Path) -> None:
     '''
     SECONDARY: basic-block discovery with an unlimited target cap. Asserts the
     tool exits 0 and produces at least one seed whose target block belongs to
@@ -308,8 +316,10 @@ def test_complex_basic_block_runs(complex_paths_binary: Path, complex_paths_cfg,
     assert len(seed) >= 1, "basic_block seed is empty"
 
 
-def test_complex_path_reachable(complex_paths_binary: Path, complex_paths_project,
-                                complex_paths_cfg, tmp_path: Path):
+def test_complex_path_reachable(complex_paths_binary: Path,
+                                complex_paths_project: "angr.Project",
+                                complex_paths_cfg: "angr.analyses.CFGFast",
+                                tmp_path: Path) -> None:
     '''
     SECONDARY: path mode, reachable case: start at the binary entry point, end
     at `leaf_ax0`. Expects exit code 0, `reached: true`, and a path seed whose
@@ -349,8 +359,9 @@ def test_complex_path_reachable(complex_paths_binary: Path, complex_paths_projec
     assert manifest["seed_path"] == "path_seed_0000.bin"
 
 
-def test_complex_path_unreachable(complex_paths_binary: Path, complex_paths_cfg,
-                                  tmp_path: Path):
+def test_complex_path_unreachable(complex_paths_binary: Path,
+                                  complex_paths_cfg: "angr.analyses.CFGFast",
+                                  tmp_path: Path) -> None:
     '''
     SECONDARY: path mode, unreachable case: start at `leaf_ax0`, end at its
     sibling `leaf_ay`. Expects exit code 3 (EXIT_NO_PATH) and a

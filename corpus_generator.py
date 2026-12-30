@@ -2,34 +2,48 @@
 Module for defining classes related to corpus generation
 '''
 
+from __future__ import annotations
+
 import json
 import logging
 import os
 import time
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, TypeAlias, TypeVar, cast
 
 import angr
 import claripy
 from angr.exploration_techniques import ExplorationTechnique
+from claripy.ast.bv import BV
 from tqdm import tqdm
 
 from path_analysis import PathConfig, is_address_reachable, write_path_report
 from sharedlib_analysis import (
+    ExportFunction,
     SharedLibConfig,
     find_export_functions,
     find_reachable_from_exports,
     write_sharedlib_report,
 )
 from socket_analysis import (
+    FunctionRef,
     SocketConfig,
+    SocketEntryFunction,
     find_socket_entry_functions,
     find_socket_reachable_functions,
     install_socket_hooks,
     register_shared_cfg,
     write_socket_report,
 )
+
+T = TypeVar("T")
+S = TypeVar("S")
+
+# How target offsets are discovered: "basic_block", "function", or an
+# explicit list of integer offsets.
+Discovery: TypeAlias = str | list[int]
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +71,8 @@ class PathResult:
     '''
     reached: bool
     reason: str
-    seed_path: Optional[str] = None
-    path_length: Optional[int] = None
+    seed_path: str | None = None
+    path_length: int | None = None
 
 
 class Timer(ExplorationTechnique):
@@ -74,10 +88,10 @@ class Timer(ExplorationTechnique):
         taken until angr attaches the technique via `setup`.
         '''
         super().__init__()
-        self._timeout = float(timeout_seconds)
-        self._start: Optional[float] = None
+        self._timeout: float = float(timeout_seconds)
+        self._start: float | None = None
 
-    def setup(self, simgr):
+    def setup(self, simgr: angr.sim_manager.SimulationManager) -> None:
         '''
         Called by angr when the technique is attached to a simulation
         manager; records the monotonic start time the timeout is measured
@@ -85,7 +99,7 @@ class Timer(ExplorationTechnique):
         '''
         self._start = time.monotonic()
 
-    def complete(self, simgr):
+    def complete(self, simgr: angr.sim_manager.SimulationManager) -> bool:
         '''
         Returns True once the elapsed wall-clock time since `setup` has
         reached the timeout, telling angr to stop exploring; False before
@@ -108,10 +122,12 @@ class StepLimiter(ExplorationTechnique):
         incremented by `step_state` as angr steps individual states.
         '''
         super().__init__()
-        self._max_steps = int(max_steps)
-        self._steps = 0
+        self._max_steps: int = int(max_steps)
+        self._steps: int = 0
 
-    def step_state(self, simgr, state, **kwargs):
+    def step_state(self, simgr: angr.sim_manager.SimulationManager,
+                   state: angr.SimState, **kwargs
+                   ) -> angr.sim_manager.SimulationManager:
         '''
         Counts one state step, then delegates to the simulation manager's
         own `step_state` so exploration proceeds normally.
@@ -119,7 +135,7 @@ class StepLimiter(ExplorationTechnique):
         self._steps += 1
         return simgr.step_state(state, **kwargs)
 
-    def complete(self, simgr):
+    def complete(self, simgr: angr.sim_manager.SimulationManager) -> bool:
         '''
         Returns True once the total number of state steps has reached the
         budget, telling angr to stop exploring.
@@ -127,7 +143,8 @@ class StepLimiter(ExplorationTechnique):
         return self._steps >= self._max_steps
 
 
-def _is_target_function(func, project) -> bool:
+def _is_target_function(func: angr.knowledge_plugins.functions.function.Function,
+                        project: angr.Project) -> bool:
     '''
     Returns True if func is a function in the main binary that is a valid
     discovery target. Excludes simprocedures, PLT stubs, and library functions.
@@ -147,13 +164,14 @@ def _is_target_function(func, project) -> bool:
     return True
 
 
-def find_basic_block_offsets(project, cfg=None) -> list[int]:
+def find_basic_block_offsets(project: angr.Project,
+                             cfg: angr.analyses.CFGFast | None = None) -> list[int]:
     '''
     Stateless helper that returns the address of every basic block in the main
     binary's functions, using the shared project/CFG.
     '''
     if cfg is None:
-        cfg = project.analyses.CFGFast()
+        cfg = project.analyses.CFGFast()  # type: ignore[operator]
         cfg.normalize()
 
     offsets: list[int] = []
@@ -168,13 +186,14 @@ def find_basic_block_offsets(project, cfg=None) -> list[int]:
     return offsets
 
 
-def find_function_offsets(project, cfg=None) -> list[int]:
+def find_function_offsets(project: angr.Project,
+                          cfg: angr.analyses.CFGFast | None = None) -> list[int]:
     '''
     Stateless helper that returns the entry address of every function in the
     main binary, using the shared project/CFG.
     '''
     if cfg is None:
-        cfg = project.analyses.CFGFast()
+        cfg = project.analyses.CFGFast()  # type: ignore[operator]
         cfg.normalize()
 
     offsets: list[int] = []
@@ -188,7 +207,8 @@ def find_function_offsets(project, cfg=None) -> list[int]:
     return offsets
 
 
-def _leaf_targets(offsets, cfg, project, discovery) -> list[int]:
+def _leaf_targets(offsets: list[int], cfg: angr.analyses.CFGFast,
+                  project: angr.Project, discovery: Discovery) -> list[int]:
     '''
     Returns the subset of `offsets` that are safe `find` targets: "leaf"
     targets (ones that do not transitively reach any other target) restricted
@@ -224,7 +244,7 @@ def _leaf_targets(offsets, cfg, project, discovery) -> list[int]:
 
     # Map every block address to the function that owns it (all functions,
     # including PLT stubs, so call edges resolve fully).
-    block_to_func = {}
+    block_to_func: dict[int, angr.knowledge_plugins.functions.function.Function] = {}
     for func in cfg.functions.values():
         for block in func.blocks:
             block_to_func[block.addr] = func
@@ -253,14 +273,14 @@ def _leaf_targets(offsets, cfg, project, discovery) -> list[int]:
     for u, v, data in cfg.graph.edges(data=True):
         if not isinstance(data, dict) or data.get("jumpkind") != "Ijk_Call":
             continue
-        caller = block_to_func.get(u.addr)
-        callee = block_to_func.get(v.addr)
-        if caller is None or callee is None:
+        caller_func = block_to_func.get(u.addr)
+        callee_func = block_to_func.get(v.addr)
+        if caller_func is None or callee_func is None:
             continue
-        callee_addr = plt_target.get(callee.addr, callee.addr) if callee.is_plt else callee.addr
-        full_calls.setdefault(caller.addr, set()).add(callee_addr)
+        callee_addr = plt_target.get(callee_func.addr, callee_func.addr) if callee_func.is_plt else callee_func.addr
+        full_calls.setdefault(caller_func.addr, set()).add(callee_addr)
 
-    def _reachable(starts, graph):
+    def _reachable(starts: list[int], graph: Mapping[int, Iterable[int]]) -> set[int]:
         out, stack, seen = set(), list(starts), set()
         while stack:
             cur = stack.pop()
@@ -276,8 +296,8 @@ def _leaf_targets(offsets, cfg, project, discovery) -> list[int]:
     # Main body: the functions/blocks reachable from `main`. Left as None when
     # the restriction cannot be applied (no `main`, or `main` has no blocks),
     # in which case all targets remain candidates.
-    main_funcs = None
-    main_blocks = None
+    main_funcs: set[int] | None = None
+    main_blocks: set[int] | None = None
     main = cfg.functions.get("main")
     if main is not None:
         main_funcs = _reachable([main.addr], full_calls)
@@ -291,7 +311,7 @@ def _leaf_targets(offsets, cfg, project, discovery) -> list[int]:
         candidates = [a for a in target_set if a in main_funcs] if main_funcs else list(target_set)
         cand_set = set(candidates)
         # Call graph restricted to the candidates.
-        calls = {a: set() for a in cand_set}
+        calls: dict[int, set[int]] = {a: set() for a in cand_set}
         for caller, callees in full_calls.items():
             if caller in cand_set:
                 for callee in callees:
@@ -334,23 +354,18 @@ def _leaf_targets(offsets, cfg, project, discovery) -> list[int]:
     return [o for o in offsets if o in kept]
 
 
-class ArgumentDetails():
+@dataclass
+class ArgumentDetails:
     '''
-    Class to represent a single CLI argument for corpus generation
+    Class to represent a single CLI argument for corpus generation.
+    `argument_size` is the argument's size in bytes; `arg_name` is the
+    name given to the underlying claripy symbolic variable (unique names
+    keep each argument a distinct variable).
     '''
-    arg_name: str
-    argument_size: int  # size in bytes
+    argument_size: int
+    arg_name: str = "arg"
 
-    def __init__(self, argument_size: int, arg_name: str = "arg") -> None:
-        '''
-        `argument_size` is the argument's size in bytes; `arg_name` is the
-        name given to the underlying claripy symbolic variable (unique names
-        keep each argument a distinct variable).
-        '''
-        self.arg_name = arg_name
-        self.argument_size = argument_size
-
-    def get_arg(self) -> claripy.BV:
+    def get_arg(self) -> BV:
         '''
         Returns a claripy.BV object representing this CLI argument.
         argument_size is in bytes; claripy.BVS expects bits, so multiply by 8.
@@ -358,23 +373,24 @@ class ArgumentDetails():
         return claripy.BVS(self.arg_name, self.argument_size * 8)
 
 
-class CorpusGenerator():
+class CorpusGenerator:
     '''
     Orchestrates corpus generation for the four mutually-exclusive modes: standard
     (argv/stdin), socket, shared-library, and start→end path generation (see
     `generate_corpus`).
     '''
 
-    def __init__(self, file: str, arguments: list, max_offsets: int, discovery,
+    def __init__(self, file: str, arguments: list[ArgumentDetails],
+                 max_offsets: int, discovery: Discovery,
                  stdin_size: int = 256, load_libs: bool = True,
                  timeout: int = 300, max_steps: int = 100000,
-                 output_dir: Optional[str] = None,
-                 arch: Optional[str] = None,
-                 num_finds: Optional[int] = None,
-                 cores: Optional[int] = None,
-                 socket_config: Optional[SocketConfig] = None,
-                 sharedlib_config: Optional[SharedLibConfig] = None,
-                 path_config: Optional[PathConfig] = None,
+                 output_dir: str | None = None,
+                 arch: str | None = None,
+                 num_finds: int | None = None,
+                 cores: int | None = None,
+                 socket_config: SocketConfig | None = None,
+                 sharedlib_config: SharedLibConfig | None = None,
+                 path_config: PathConfig | None = None,
                  show_progress: bool = True) -> None:
         '''
         Builds the generator for `file` (path to the binary executable) and
@@ -427,60 +443,60 @@ class CorpusGenerator():
         normalized CFGFast is computed and shared via `register_shared_cfg`
         so the socket reachability analysis does not rebuild a second CFG.
         '''
-        self.filename = file
-        self.argument_details = arguments
-        self.max_offsets = max_offsets
+        self.filename: str = file
+        self.argument_details: list[ArgumentDetails] = arguments
+        self.max_offsets: int = max_offsets
         # How targets were discovered ("basic_block", "function", or an
         # explicit offset list); stored so the shared-library symbolic pass
         # can pick its find targets with the same semantics.
-        self.discovery = discovery
-        self.stdin_size = stdin_size
-        self.timeout = timeout
-        self.max_steps = max_steps
-        self.output_dir = output_dir
-        self.arch = arch
-        self.num_finds = num_finds
+        self.discovery: Discovery = discovery
+        self.stdin_size: int = stdin_size
+        self.timeout: int = timeout
+        self.max_steps: int = max_steps
+        self.output_dir: str | None = output_dir
+        self.arch: str | None = arch
+        self.num_finds: int | None = num_finds
         # Number of worker threads for the parallel seed-extraction phase.
         # None (the default) resolves to the platform default.
-        self.cores = cores if cores is not None else default_cores()
+        self.cores: int = cores if cores is not None else default_cores()
         # Socket mode configuration. None means socket mode is off and the
         # pipeline is untouched; a SocketConfig enables socket analysis
         # (see generate_corpus).
-        self.socket_config = socket_config
+        self.socket_config: SocketConfig | None = socket_config
         # Shared-library mode configuration. None means sharedlib mode is off
         # and the pipeline is untouched; a SharedLibConfig will enable the
         # shared-library analysis pass.
-        self.sharedlib_config = sharedlib_config
+        self.sharedlib_config: SharedLibConfig | None = sharedlib_config
         # Path mode configuration. None means path mode is off and the
         # pipeline is untouched; a PathConfig enables start → end address
         # path generation (see generate_corpus).
-        self.path_config = path_config
+        self.path_config: PathConfig | None = path_config
         # When False (the --no-progress CLI flag) every progress bar is
         # disabled; the milestone log lines are kept either way.
-        self.show_progress = bool(show_progress)
+        self.show_progress: bool = bool(show_progress)
 
         # Monotonic start timestamp for the elapsed-time lines. Recorded here
         # as a fallback (unit tests call the mode methods directly) and
         # re-recorded at the top of generate_corpus for real runs.
-        self._run_start = time.monotonic()
+        self._run_start: float = time.monotonic()
 
         # Per-instance state
-        self.arg_corpus: set = set()
-        self.stdin_corpus: set = set()
-        self.arg_list: list = []
+        self.arg_corpus: set[bytes] = set()
+        self.stdin_corpus: set[bytes] = set()
+        self.arg_list: list[str | BV] = []
         self.offsets: list[int] = []
         self._targets: list[int] = []
 
         # Load the project once and share it with the offset-finding logic.
         # arch is only passed through when provided so angr auto-detects
         # otherwise (useful for raw/bare binaries it cannot auto-detect).
-        project_kwargs: dict = {"auto_load_libs": load_libs}
+        project_kwargs: dict[str, Any] = {"auto_load_libs": load_libs}
         if self.arch:
             project_kwargs["arch"] = self.arch
             logger.info("Using architecture hint: %s", self.arch)
         logger.info("Loading project...")
         project_start = time.monotonic()
-        self.project = angr.Project(self.filename, **project_kwargs)
+        self.project: angr.Project = angr.Project(self.filename, **project_kwargs)
         logger.info("Project loaded in %.1fs", time.monotonic() - project_start)
 
         # When socket mode is enabled, install explicit socket hooks right
@@ -505,7 +521,7 @@ class CorpusGenerator():
         # Compute the CFG once and reuse it
         logger.info("Building CFG...")
         cfg_start = time.monotonic()
-        self.cfg = self.project.analyses.CFGFast()
+        self.cfg: angr.analyses.CFGFast = self.project.analyses.CFGFast()  # type: ignore[operator]
         self.cfg.normalize()
         logger.info("CFG built in %.1fs (%d functions, %d basic blocks)",
                     time.monotonic() - cfg_start,
@@ -578,7 +594,7 @@ class CorpusGenerator():
         # project/CFG) working: pruning is a no-op there.
         cfg = getattr(self, "cfg", None)
         if cfg is not None and self.discovery in ("function", "basic_block"):
-            pruned = _leaf_targets(offsets, cfg, project, self.discovery)
+            pruned = _leaf_targets(offsets, cfg, cast(angr.Project, project), self.discovery)
             if len(pruned) < len(offsets):
                 logger.info(
                     "Excluded %d target(s) that are not safe find targets "
@@ -597,7 +613,7 @@ class CorpusGenerator():
             count = len(offsets)
         return list(offsets[:count])
 
-    def _consumed_stdin(self, state) -> bytes:
+    def _consumed_stdin(self, state: angr.SimState) -> bytes:
         '''
         Returns the concrete bytes the program read from stdin (fd 0).
         '''
@@ -607,11 +623,11 @@ class CorpusGenerator():
             if pos <= 0:
                 return b""
             data, _, _ = stdin_file.read(0, pos)
-            return state.solver.eval(data, cast_to=bytes)
+            return cast(bytes, state.solver.eval(data, cast_to=bytes))
         except Exception:
             return b""
 
-    def _explore_bin(self):
+    def _explore_bin(self) -> angr.sim_manager.SimulationManager:
         '''
         Runs the non-socket symbolic exploration and returns the resulting
         simulation manager.
@@ -659,7 +675,7 @@ class CorpusGenerator():
 
         return simgr
 
-    def _parallel_map(self, func, items):
+    def _parallel_map(self, func: Callable[[T], S], items: Iterable[T]) -> list[S]:
         '''
         Applies `func` to each item in `items` using a thread pool sized to
         `self.cores` and returns the results as a list in input order. The Z3
@@ -673,7 +689,7 @@ class CorpusGenerator():
         with ThreadPoolExecutor(max_workers=self.cores) as executor:
             return list(executor.map(func, items))
 
-    def _extract_seeds(self, simgr):
+    def _extract_seeds(self, simgr: angr.sim_manager.SimulationManager) -> list[dict[str, object]]:
         '''
         Iterates over every found path and returns a deduplicated list of seeds.
         The per-state solver work (evaluating the argv bit-vectors and the
@@ -682,8 +698,8 @@ class CorpusGenerator():
         is identical to the previous single-threaded behaviour. When num_finds
         is set, only the first num_finds found paths are used.
         '''
-        seeds = []
-        seen_bytes = set()
+        seeds: list[dict[str, object]] = []
+        seen_bytes: set[bytes] = set()
         found_states = simgr.stashes.get('found', [])
         if self.num_finds is not None and self.num_finds >= 0:
             if len(found_states) > self.num_finds:
@@ -692,8 +708,8 @@ class CorpusGenerator():
                     self.num_finds, len(found_states), self.num_finds)
             found_states = found_states[: self.num_finds]
 
-        def _payload(state):
-            argv_bytes = [state.solver.eval(arg, cast_to=bytes) for arg in self.arg_list[1:]]
+        def _payload(state: angr.SimState) -> tuple[list[bytes], bytes, bytes, int, int]:
+            argv_bytes = [cast(bytes, state.solver.eval(arg, cast_to=bytes)) for arg in self.arg_list[1:]]
             stdin_bytes = self._consumed_stdin(state)
             # Seed layout: resolved argv[1..N] bytes concatenated, followed by
             # the consumed stdin bytes.
@@ -728,7 +744,7 @@ class CorpusGenerator():
         binary_name = os.path.basename(self.filename)
         return os.path.join(base, f"{binary_name}_corpus")
 
-    def _write_seeds(self, seeds):
+    def _write_seeds(self, seeds: list[dict[str, object]]) -> tuple[str, str]:
         '''
         Writes each seed's bytes as `seed_NNNN.bin` into the output
         directory and a `manifest.json` describing the binary, the seed
@@ -739,21 +755,22 @@ class CorpusGenerator():
         output_dir = self._resolve_output_dir()
         os.makedirs(output_dir, exist_ok=True)
 
+        manifest_seeds: list[dict[str, object]] = []
         manifest = {
             "binary": self.filename,
             "seed_layout": "resolved argv[1..N] bytes concatenated, followed by consumed stdin bytes",
-            "seeds": [],
+            "seeds": manifest_seeds,
         }
         for i, seed in enumerate(tqdm(seeds, desc="Writing seeds",
                                       disable=None if self.show_progress else True)):
             seed_name = f"seed_{i:04d}.bin"
             with open(os.path.join(output_dir, seed_name), "wb") as f:
                 f.write(seed["seed"])
-            manifest["seeds"].append({
+            manifest_seeds.append({
                 "file": seed_name,
-                "target": hex(seed["target"]),
-                "argv": [a.hex() for a in seed["argv"]],
-                "stdin": seed["stdin"].hex(),
+                "target": hex(cast(int, seed["target"])),
+                "argv": [a.hex() for a in cast(list[bytes], seed["argv"])],
+                "stdin": cast(bytes, seed["stdin"]).hex(),
                 "path_length": seed["path_length"],
             })
 
@@ -762,7 +779,8 @@ class CorpusGenerator():
             json.dump(manifest, f, indent=2)
         return output_dir, manifest_path
 
-    def _report_coverage(self, reached_addrs, seeds, output_dir, manifest_path):
+    def _report_coverage(self, reached_addrs: set[int], seeds: list[dict[str, object]],
+                         output_dir: str, manifest_path: str) -> None:
         '''
         Prints the `=== Coverage Report ===` console block: how many of the
         discovered targets were explored, how many of those were reached
@@ -781,7 +799,7 @@ class CorpusGenerator():
         logger.info("Targets missed      : %d", len(missed))
         logger.info("Seeds written       : %d", len(seeds))
         logger.info("Total seed bytes    : %d",
-                    sum(len(s.get("seed", b"")) for s in seeds))
+                    sum(len(cast(bytes, s.get("seed", b""))) for s in seeds))
         run_start = getattr(self, "_run_start", None)
         if run_start is not None:
             logger.info("Elapsed             : %.1fs",
@@ -793,7 +811,7 @@ class CorpusGenerator():
         logger.info("Manifest            : %s", manifest_path)
         logger.info("=" * len(title))
 
-    def _release_simgr(self, simgr):
+    def _release_simgr(self, simgr: angr.sim_manager.SimulationManager) -> None:
         '''
         Clears every stash of the simulation manager so its states (and the
         memory they hold) can be garbage collected once exploration is done.
@@ -805,7 +823,7 @@ class CorpusGenerator():
         except Exception:
             pass
 
-    def _run_socket_reachability(self):
+    def _run_socket_reachability(self) -> None:
         '''
         Socket mode, `mode: reachability`: static call-graph analysis only.
         Finds the socket entry functions (main-binary functions that call a
@@ -816,20 +834,23 @@ class CorpusGenerator():
         output_dir = self._resolve_output_dir()
         os.makedirs(output_dir, exist_ok=True)
 
-        entries = find_socket_entry_functions(self.project, self.socket_config,
+        socket_config = self.socket_config
+        if socket_config is None:
+            raise RuntimeError("socket_config is required for socket reachability")
+        entries = find_socket_entry_functions(self.project, socket_config,
                                               show_progress=self.show_progress)
         if not entries:
             logger.warning(
                 "No socket entry functions found (no calls to %s). Check the "
                 "'read_syms' setting; the report will be empty.",
-                "/".join(self.socket_config.read_syms))
+                "/".join(socket_config.read_syms))
         reachable, not_reachable = find_socket_reachable_functions(
-            self.project, entries, self.socket_config,
+            self.project, entries, socket_config,
             show_progress=self.show_progress)
 
         report_path = os.path.join(output_dir, "socket_report.json")
         write_socket_report(
-            report_path, self.filename, self.socket_config,
+            report_path, self.filename, socket_config,
             entries, reachable, not_reachable)
 
         self._report_socket_reachability(entries, reachable, not_reachable,
@@ -845,9 +866,12 @@ class CorpusGenerator():
                 "Analysis complete: %d functions reachable, report written to "
                 "%s", len(reachable), output_dir)
 
-    def _report_socket_reachability(self, entries, reachable, not_reachable,
-                                    output_dir, report_path,
-                                    seeds=None, manifest_path=None):
+    def _report_socket_reachability(self, entries: list[SocketEntryFunction],
+                                    reachable: list[FunctionRef],
+                                    not_reachable: list[FunctionRef],
+                                    output_dir: str, report_path: str,
+                                    seeds: list[dict[str, object]] | None = None,
+                                    manifest_path: str | None = None) -> None:
         '''
         Prints the `=== Socket Reachability Report ===` console block, in the
         style of `_report_coverage()`. When `seeds` is provided (symbolic
@@ -867,7 +891,7 @@ class CorpusGenerator():
         seed_files_by_addr: dict[int, list[str]] = {}
         if seeds is not None:
             for seed in seeds:
-                seed_files_by_addr.setdefault(seed["target"], []).append(seed["file"])
+                seed_files_by_addr.setdefault(cast(int, seed["target"]), []).append(cast(str, seed["file"]))
         for ref in reachable:
             if seeds is None:
                 logger.info("  [REACHED] %s @ %s", ref.name, ref.addr)
@@ -890,7 +914,7 @@ class CorpusGenerator():
         logger.info("Output directory      : %s", output_dir)
         logger.info("===================================")
 
-    def _explore_socket_bin(self, targets: list[int]):
+    def _explore_socket_bin(self, targets: list[int]) -> angr.sim_manager.SimulationManager:
         '''
         Socket symbolic exploration: a fresh entry state (the socket input is
         the hooked symbolic `recv`, so no argv/stdin seeding is needed), the
@@ -927,7 +951,8 @@ class CorpusGenerator():
         logger.info("Socket exploration finished; extracting seeds...")
         return simgr
 
-    def _extract_socket_seeds(self, simgr, addr_to_name: dict[int, str]):
+    def _extract_socket_seeds(self, simgr: angr.sim_manager.SimulationManager,
+                              addr_to_name: dict[int, str]) -> list[dict[str, object]]:
         '''
         Iterates over every found path and returns a deduplicated list of
         socket seeds. The seed for a state is the raw socket stream: the
@@ -938,8 +963,8 @@ class CorpusGenerator():
         records the target function, the concrete socket bytes, and the path
         length; the output file name is added by `_write_socket_seeds`.
         '''
-        seeds = []
-        seen = set()
+        seeds: list[dict[str, object]] = []
+        seen: set[tuple[int, bytes]] = set()
         found_states = simgr.stashes.get('found', [])
         if self.num_finds is not None and self.num_finds >= 0:
             if len(found_states) > self.num_finds:
@@ -948,10 +973,10 @@ class CorpusGenerator():
                     self.num_finds, len(found_states), self.num_finds)
             found_states = found_states[: self.num_finds]
 
-        def _payload(state):
+        def _payload(state: angr.SimState) -> tuple[int, bytes, int]:
             reads = getattr(state, "socket_reads", [])
             socket_bytes = b"".join(
-                state.solver.eval(bv, cast_to=bytes) for bv in reads)
+                cast(bytes, state.solver.eval(bv, cast_to=bytes)) for bv in reads)
             return state.addr, socket_bytes, state.history.block_count
 
         for addr, socket_bytes, path_length in tqdm(
@@ -970,7 +995,7 @@ class CorpusGenerator():
             })
         return seeds
 
-    def _write_socket_seeds(self, seeds):
+    def _write_socket_seeds(self, seeds: list[dict[str, object]]) -> tuple[str, str]:
         '''
         Writes `socket_seed_NNNN.bin` raw files (the socket stream for each
         seed) and a `manifest.json` with a `socket_seeds` section into the
@@ -981,11 +1006,13 @@ class CorpusGenerator():
         output_dir = self._resolve_output_dir()
         os.makedirs(output_dir, exist_ok=True)
 
+        manifest_seeds: list[dict[str, object]] = []
+        manifest_socket_seeds: list[dict[str, object]] = []
         manifest = {
             "binary": self.filename,
             "seed_layout": "raw socket stream: concatenated socket reads in program order",
-            "seeds": [],
-            "socket_seeds": [],
+            "seeds": manifest_seeds,
+            "socket_seeds": manifest_socket_seeds,
         }
         for i, seed in enumerate(tqdm(seeds, desc="Writing socket seeds",
                                       disable=None if self.show_progress else True)):
@@ -993,11 +1020,11 @@ class CorpusGenerator():
             with open(os.path.join(output_dir, seed_name), "wb") as f:
                 f.write(seed["socket_bytes"])
             seed["file"] = seed_name
-            manifest["socket_seeds"].append({
+            manifest_socket_seeds.append({
                 "file": seed_name,
                 "function": seed["function"],
-                "target": hex(seed["target"]),
-                "socket_bytes": seed["socket_bytes"].hex(),
+                "target": hex(cast(int, seed["target"])),
+                "socket_bytes": cast(bytes, seed["socket_bytes"]).hex(),
                 "path_length": seed["path_length"],
             })
 
@@ -1006,7 +1033,7 @@ class CorpusGenerator():
             json.dump(manifest, f, indent=2)
         return output_dir, manifest_path
 
-    def _run_socket_symbolic(self):
+    def _run_socket_symbolic(self) -> None:
         '''
         Socket mode, `mode: symbolic`: explore with the hooked symbolic socket
         reads and produce concrete socket-stream seeds.
@@ -1029,15 +1056,18 @@ class CorpusGenerator():
         output_dir = self._resolve_output_dir()
         os.makedirs(output_dir, exist_ok=True)
 
-        entries = find_socket_entry_functions(self.project, self.socket_config,
+        socket_config = self.socket_config
+        if socket_config is None:
+            raise RuntimeError("socket_config is required for socket symbolic mode")
+        entries = find_socket_entry_functions(self.project, socket_config,
                                               show_progress=self.show_progress)
         if not entries:
             logger.warning(
                 "No socket entry functions found (no calls to %s). Check the "
                 "'read_syms' setting; the report will be empty.",
-                "/".join(self.socket_config.read_syms))
+                "/".join(socket_config.read_syms))
         reachable, not_reachable = find_socket_reachable_functions(
-            self.project, entries, self.socket_config,
+            self.project, entries, socket_config,
             show_progress=self.show_progress)
 
         # Targets = socket-reachable functions minus the socket entry
@@ -1054,7 +1084,7 @@ class CorpusGenerator():
 
         simgr = self._explore_socket_bin(targets)
         seeds = self._extract_socket_seeds(simgr, addr_to_name)
-        reached_count = len({seed["target"] for seed in seeds})
+        reached_count = len({cast(int, seed["target"]) for seed in seeds})
         self._release_simgr(simgr)
 
         output_dir, manifest_path = self._write_socket_seeds(seeds)
@@ -1066,8 +1096,8 @@ class CorpusGenerator():
         report_seeds = [
             {
                 "function": seed["function"],
-                "addr": hex(seed["target"]),
-                "socket_bytes": seed["socket_bytes"].hex(),
+                "addr": hex(cast(int, seed["target"])),
+                "socket_bytes": cast(bytes, seed["socket_bytes"]).hex(),
                 "path_length": seed["path_length"],
                 "file": seed["file"],
             }
@@ -1075,7 +1105,7 @@ class CorpusGenerator():
         ]
         report_path = os.path.join(output_dir, "socket_report.json")
         write_socket_report(
-            report_path, self.filename, self.socket_config,
+            report_path, self.filename, socket_config,
             entries, reachable, not_reachable, seeds=report_seeds)
 
         self._report_socket_reachability(
@@ -1097,7 +1127,8 @@ class CorpusGenerator():
     # Shared-library mode
     # ------------------------------------------------------------------
 
-    def _sharedlib_discovery(self):
+    def _sharedlib_discovery(self) -> tuple[list[ExportFunction], dict[int, list[FunctionRef]],
+                                           list[FunctionRef], list[FunctionRef]]:
         '''
         Runs the static shared-library discovery once: finds the exported
         functions and the forward-reachable set over the call graph (honoring
@@ -1106,6 +1137,9 @@ class CorpusGenerator():
         no exported functions a warning is logged and all four values are empty
         so the callers can degrade gracefully without crashing.
         '''
+        sharedlib_config = self.sharedlib_config
+        if sharedlib_config is None:
+            raise RuntimeError("sharedlib_config is required for sharedlib discovery")
         exports = find_export_functions(self.project, self.cfg)
         if not exports:
             logger.warning(
@@ -1114,10 +1148,10 @@ class CorpusGenerator():
             return [], {}, [], []
         per_export, reachable, not_reachable = find_reachable_from_exports(
             self.project, exports, self.cfg,
-            max_depth=self.sharedlib_config.max_depth)
+            max_depth=sharedlib_config.max_depth)
         return exports, per_export, reachable, not_reachable
 
-    def _run_sharedlib_reachability(self):
+    def _run_sharedlib_reachability(self) -> None:
         '''
         Shared-library mode, `mode: reachability`: static call-graph analysis
         only. Finds the exported functions, computes the forward-reachable set,
@@ -1129,9 +1163,12 @@ class CorpusGenerator():
 
         exports, per_export, reachable, not_reachable = self._sharedlib_discovery()
 
+        sharedlib_config = self.sharedlib_config
+        if sharedlib_config is None:
+            raise RuntimeError("sharedlib_config is required for sharedlib reachability")
         report_path = os.path.join(output_dir, "sharedlib_report.json")
         write_sharedlib_report(
-            report_path, self.filename, self.sharedlib_config,
+            report_path, self.filename, sharedlib_config,
             exports, reachable, not_reachable)
 
         self._report_sharedlib(exports, per_export, reachable, not_reachable,
@@ -1147,9 +1184,12 @@ class CorpusGenerator():
                 "Analysis complete: %d functions reachable, report written to "
                 "%s", len(reachable), output_dir)
 
-    def _report_sharedlib(self, exports, per_export, reachable, not_reachable,
-                          output_dir, report_path, seeds=None,
-                          manifest_path=None):
+    def _report_sharedlib(self, exports: list[ExportFunction],
+                          per_export: dict[int, list[FunctionRef]],
+                          reachable: list[FunctionRef], not_reachable: list[FunctionRef],
+                          output_dir: str, report_path: str,
+                          seeds: list[dict[str, object]] | None = None,
+                          manifest_path: str | None = None) -> None:
         '''
         Prints the `=== Shared Library Report ===` console block, in the style
         of `_report_socket_reachability()`. Each export is listed with the
@@ -1195,12 +1235,14 @@ class CorpusGenerator():
         logger.info("Starting path analysis of %s...", self.filename)
 
         cfg = self.path_config
+        if cfg is None:
+            raise RuntimeError("path_config is required for path mode")
         start_addr, end_addr = cfg.start_addr, cfg.end_addr
 
         output_dir = self._resolve_output_dir()
         os.makedirs(output_dir, exist_ok=True)
         report_path = os.path.join(output_dir, "path_manifest.json")
-        budget = {"timeout": self.timeout, "max_steps": self.max_steps}
+        budget: dict[str, object] = {"timeout": self.timeout, "max_steps": self.max_steps}
 
         # Stage 1: static pre-check (fast "not possible" path)
         reachable, reason = is_address_reachable(self.cfg, start_addr, end_addr)
@@ -1269,7 +1311,7 @@ class CorpusGenerator():
         return PathResult(reached=True, reason="reachable",
                           seed_path=seed_path, path_length=path_length)
 
-    def _build_start_state(self, start_addr: int):
+    def _build_start_state(self, start_addr: int) -> tuple[angr.SimState, list[BV]]:
         '''
         Builds the initial state for path exploration at `start_addr`.
 
@@ -1282,6 +1324,10 @@ class CorpusGenerator():
         Returns a tuple `(state, arg_bvs)` where `arg_bvs` are the symbolic
         argument bit-vectors (empty when none were seeded).
         '''
+        path_config = self.path_config
+        if path_config is None:
+            raise RuntimeError("path_config is required for building the start state")
+        arg_bvs: list[BV] = []
         if start_addr == self.project.entry:
             arg_bvs = [arg.get_arg() for arg in self.argument_details]
             self.arg_list = [self.filename]
@@ -1293,13 +1339,13 @@ class CorpusGenerator():
 
         state = self.project.factory.blank_state(addr=start_addr)
         self._setup_stack(state, start_addr)
-        arg_bvs: list = []
-        if self.path_config.with_args:
+        if path_config.with_args:
             arg_bvs = [arg.get_arg() for arg in self.argument_details]
             self._place_args(state, arg_bvs)
         return state, arg_bvs
 
-    def _extract_path_seed(self, simgr, arg_bvs: list):
+    def _extract_path_seed(self, simgr: angr.sim_manager.SimulationManager,
+                           arg_bvs: list[BV]) -> tuple[bytes, bytes, bytes, int]:
         '''
         Extracts the concrete input for a found path. The seed is the resolved
         argv bytes (the seeded argument bit-vectors, evaluated in order)
@@ -1309,19 +1355,21 @@ class CorpusGenerator():
         '''
         state = simgr.stashes.get('found', [])[0]
         argv_bytes = (b"".join(
-            state.solver.eval(bv, cast_to=bytes) for bv in arg_bvs)
+            cast(bytes, state.solver.eval(bv, cast_to=bytes)) for bv in arg_bvs)
             if arg_bvs else b"")
         stdin_bytes = self._consumed_stdin(state)
         seed_bytes = argv_bytes + stdin_bytes
         return argv_bytes, stdin_bytes, seed_bytes, state.history.block_count
 
-    def _report_path(self, reached: bool, reason: str, seed_path,
-                     path_length, output_dir, report_path):
+    def _report_path(self, reached: bool, reason: str, seed_path: str | None,
+                     path_length: int | None, output_dir: str, report_path: str) -> None:
         '''
         Prints the `=== Path Report ===` console block summarizing the start →
         end address path generation run.
         '''
         cfg = self.path_config
+        if cfg is None:
+            raise RuntimeError("path_config is required for the path report")
         logger.info("=== Path Report ===")
         logger.info("Start address        : 0x%x", cfg.start_addr)
         logger.info("End address          : 0x%x", cfg.end_addr)
@@ -1334,7 +1382,7 @@ class CorpusGenerator():
         logger.info("Output directory     : %s", output_dir)
         logger.info("=======================")
 
-    def _sharedlib_find_targets(self, reachable, export_addr: int) -> list[int]:
+    def _sharedlib_find_targets(self, reachable: list[FunctionRef], export_addr: int) -> list[int]:
         '''
         Computes the `find` targets for one export's symbolic exploration.
 
@@ -1371,7 +1419,7 @@ class CorpusGenerator():
                         "offset_list discovery in sharedlib mode: treating "
                         "offsets as basic-block targets")
             reachable_entries = {int(ref.addr, 16) for ref in reachable}
-            block_addrs = set()
+            block_addrs: set[int] = set()
             for func_node in self.cfg.functions.values():
                 if func_node.addr not in reachable_entries:
                     continue
@@ -1390,7 +1438,7 @@ class CorpusGenerator():
             return targets[: self.max_offsets]
         return targets
 
-    def _place_args(self, state, arg_bvs: list) -> None:
+    def _place_args(self, state: angr.SimState, arg_bvs: list[BV]) -> None:
         '''
         Places the symbolic argument bit-vectors into the calling-convention
         argument registers of `state`, in order. The SysV AMD64 convention
@@ -1431,17 +1479,22 @@ class CorpusGenerator():
             if i < len(regs):
                 setattr(state.regs, regs[i], bv)
             else:
-                # Beyond the register window: push the remaining arguments on
+                # Beyond the register window: place the remaining arguments on
                 # the stack in argument order (first stack argument at the
-                # lowest address), which is the conventional SysV layout.
-                state.stack_push(bv, end=True)
+                # lowest address, just above the dummy return address), which
+                # is the conventional SysV layout. Store at the current sp and
+                # advance sp upward; angr's stack_push() pushes below sp and
+                # would clobber the return address.
+                sp = state.regs.sp
+                state.memory.store(sp, bv, size=state.arch.bytes)
+                state.regs.sp = sp + state.arch.bytes
         if len(arg_bvs) > len(regs):
             logger.warning(
                 "arg_count %d exceeds the %d argument registers of %s; the "
                 "remaining %d argument(s) were pushed on the stack.",
                 len(arg_bvs), len(regs), arch, len(arg_bvs) - len(regs))
 
-    def _setup_stack(self, state, return_addr: int) -> None:
+    def _setup_stack(self, state: angr.SimState, return_addr: int) -> None:
         '''
         Gives `state` a usable stack so that a `ret` at the end of the export
         does not fault: a fresh writable region is allocated, a dummy return
@@ -1453,11 +1506,12 @@ class CorpusGenerator():
         # fits the address space: 0x7f000000 for 32-bit states, the existing
         # 0x7f1000000000 for 64-bit states (unchanged on x86-64).
         stack_base = 0x7f000000 if state.arch.bits == 32 else 0x7f1000000000
-        state.memory.store(stack_base, claripy.BVV(return_addr, state.arch.bits))
-        state.regs.sp = stack_base + (state.arch.bits // 8)
+        state.memory.store(stack_base, claripy.BVV(return_addr, cast(int, state.arch.bits)))
+        state.regs.sp = stack_base + (cast(int, state.arch.bits) // 8)
 
     def _explore_sharedlib_export(self, export_addr: int, targets: list[int],
-                                  export_name: Optional[str] = None):
+                                  export_name: str | None = None
+                                  ) -> tuple[angr.sim_manager.SimulationManager, list[BV]]:
         '''
         Symbolic exploration of a single exported function: a fresh blank state
         at the export's entry, a usable stack, fresh symbolic arguments placed
@@ -1467,9 +1521,12 @@ class CorpusGenerator():
         Returns a tuple `(simgr, arg_bvs)`; the caller is responsible for
         releasing `simgr` via `_release_simgr`.
         '''
-        arg_bvs = [
-            claripy.BVS(f"arg{i}", self.sharedlib_config.arg_size * 8)
-            for i in range(self.sharedlib_config.arg_count)
+        sharedlib_config = self.sharedlib_config
+        if sharedlib_config is None:
+            raise RuntimeError("sharedlib_config is required for sharedlib exploration")
+        arg_bvs: list[BV] = [
+            claripy.BVS(f"arg{i}", sharedlib_config.arg_size * 8)
+            for i in range(sharedlib_config.arg_count)
         ]
         state = self.project.factory.blank_state(addr=export_addr)
         self._setup_stack(state, export_addr)
@@ -1496,8 +1553,9 @@ class CorpusGenerator():
                       show_progressbar=self.show_progress)
         return simgr, arg_bvs
 
-    def _extract_sharedlib_seeds(self, simgr, arg_bvs: list,
-                                 export_name: str, export_addr: int) -> list:
+    def _extract_sharedlib_seeds(self, simgr: angr.sim_manager.SimulationManager,
+                                 arg_bvs: list[BV],
+                                 export_name: str, export_addr: int) -> list[dict[str, object]]:
         '''
         Iterates over every found path of a single export's exploration and
         returns a deduplicated list of argument seeds. The seed for a state is
@@ -1510,8 +1568,8 @@ class CorpusGenerator():
         the path length; the output file name is added by
         `_write_sharedlib_seeds`.
         '''
-        seeds = []
-        seen = set()
+        seeds: list[dict[str, object]] = []
+        seen: set[tuple[int, bytes]] = set()
         found_states = simgr.stashes.get('found', [])
         if self.num_finds is not None and self.num_finds >= 0:
             if len(found_states) > self.num_finds:
@@ -1520,9 +1578,9 @@ class CorpusGenerator():
                     self.num_finds, len(found_states), self.num_finds)
             found_states = found_states[: self.num_finds]
 
-        def _payload(state):
+        def _payload(state: angr.SimState) -> tuple[int, list[bytes], bytes, int]:
             argv = [
-                state.solver.eval(bv, cast_to=bytes) for bv in arg_bvs
+                cast(bytes, state.solver.eval(bv, cast_to=bytes)) for bv in arg_bvs
             ]
             seed_bytes = b"".join(argv)
             return state.addr, argv, seed_bytes, state.history.block_count
@@ -1545,7 +1603,7 @@ class CorpusGenerator():
             })
         return seeds
 
-    def _write_sharedlib_seeds(self, seeds):
+    def _write_sharedlib_seeds(self, seeds: list[dict[str, object]]) -> tuple[str, str]:
         '''
         Writes `seed_NNNN.bin` raw files (the concatenated argument bytes for
         each seed) and a `manifest.json` with a `seeds` section into the
@@ -1557,12 +1615,16 @@ class CorpusGenerator():
         output_dir = self._resolve_output_dir()
         os.makedirs(output_dir, exist_ok=True)
 
-        arg_count = self.sharedlib_config.arg_count
+        sharedlib_config = self.sharedlib_config
+        if sharedlib_config is None:
+            raise RuntimeError("sharedlib_config is required for sharedlib seed writing")
+        arg_count = sharedlib_config.arg_count
         layout = " || ".join(f"arg{i}" for i in range(arg_count))
+        manifest_seeds: list[dict[str, object]] = []
         manifest = {
             "binary": self.filename,
             "seed_layout": layout,
-            "seeds": [],
+            "seeds": manifest_seeds,
         }
         for i, seed in enumerate(tqdm(seeds, desc="Writing sharedlib seeds",
                                       disable=None if self.show_progress else True)):
@@ -1570,13 +1632,13 @@ class CorpusGenerator():
             with open(os.path.join(output_dir, seed_name), "wb") as f:
                 f.write(seed["seed"])
             seed["file"] = seed_name
-            manifest["seeds"].append({
+            manifest_seeds.append({
                 "file": seed_name,
                 "export": seed["export"],
-                "export_addr": hex(seed["export_addr"]),
-                "target": hex(seed["target"]),
-                "argv": [a.hex() for a in seed["argv"]],
-                "seed": seed["seed"].hex(),
+                "export_addr": hex(cast(int, seed["export_addr"])),
+                "target": hex(cast(int, seed["target"])),
+                "argv": [a.hex() for a in cast(list[bytes], seed["argv"])],
+                "seed": cast(bytes, seed["seed"]).hex(),
                 "path_length": seed["path_length"],
             })
 
@@ -1585,7 +1647,7 @@ class CorpusGenerator():
             json.dump(manifest, f, indent=2)
         return output_dir, manifest_path
 
-    def _run_sharedlib_symbolic(self):
+    def _run_sharedlib_symbolic(self) -> None:
         '''
         Shared-library mode, `mode: symbolic`: explore each exported function
         with fresh symbolic arguments and produce concrete argument seeds.
@@ -1606,11 +1668,14 @@ class CorpusGenerator():
         output_dir = self._resolve_output_dir()
         os.makedirs(output_dir, exist_ok=True)
 
+        sharedlib_config = self.sharedlib_config
+        if sharedlib_config is None:
+            raise RuntimeError("sharedlib_config is required for sharedlib symbolic mode")
         exports, per_export, reachable, not_reachable = self._sharedlib_discovery()
         logger.info("Exploring %d exported function(s) (timeout=%ss, max_steps=%s)",
                     len(exports), self.timeout, self.max_steps)
 
-        all_seeds = []
+        all_seeds: list[dict[str, object]] = []
         for index, export in enumerate(exports, 1):
             export_addr = int(export.addr, 16)
             logger.info("Exploring export %d/%d: %s @ 0x%x",
@@ -1637,10 +1702,10 @@ class CorpusGenerator():
         report_seeds = [
             {
                 "export": seed["export"],
-                "export_addr": hex(seed["export_addr"]),
-                "target": hex(seed["target"]),
-                "argv": [a.hex() for a in seed["argv"]],
-                "seed": seed["seed"].hex(),
+                "export_addr": hex(cast(int, seed["export_addr"])),
+                "target": hex(cast(int, seed["target"])),
+                "argv": [a.hex() for a in cast(list[bytes], seed["argv"])],
+                "seed": cast(bytes, seed["seed"]).hex(),
                 "path_length": seed["path_length"],
                 "file": seed["file"],
             }
@@ -1648,14 +1713,14 @@ class CorpusGenerator():
         ]
         report_path = os.path.join(output_dir, "sharedlib_report.json")
         write_sharedlib_report(
-            report_path, self.filename, self.sharedlib_config,
+            report_path, self.filename, sharedlib_config,
             exports, reachable, not_reachable, seeds=report_seeds)
 
         self._report_sharedlib(exports, per_export, reachable, not_reachable,
                                output_dir, report_path,
                                seeds=all_seeds, manifest_path=manifest_path)
 
-        reached_targets = len({seed["target"] for seed in all_seeds})
+        reached_targets = len({cast(int, seed["target"]) for seed in all_seeds})
         run_start = getattr(self, "_run_start", None)
         elapsed = time.monotonic() - run_start if run_start is not None else None
         if elapsed is not None:
@@ -1667,7 +1732,7 @@ class CorpusGenerator():
                 "Analysis complete: %d targets reached, %d seeds written to %s",
                 reached_targets, len(all_seeds), output_dir)
 
-    def generate_corpus(self):
+    def generate_corpus(self) -> PathResult | None:
         '''
         Runs the full corpus generation pipeline for the configured binary.
         Returns a `PathResult` when path mode is enabled (see
@@ -1707,9 +1772,9 @@ class CorpusGenerator():
         if self.sharedlib_config is not None:
             if self.sharedlib_config.mode == "reachability":
                 self._run_sharedlib_reachability()
-                return
+                return None
             self._run_sharedlib_symbolic()
-            return
+            return None
 
         # Socket mode: reachability is a static-only pass that skips symbolic
         # exploration entirely; symbolic mode explores with the hooked
@@ -1717,9 +1782,9 @@ class CorpusGenerator():
         if self.socket_config is not None:
             if self.socket_config.mode == "reachability":
                 self._run_socket_reachability()
-                return
+                return None
             self._run_socket_symbolic()
-            return
+            return None
 
         self.arg_list = [self.filename]
         for arg in self.argument_details:
@@ -1750,3 +1815,4 @@ class CorpusGenerator():
             logger.info(
                 "Analysis complete: %d targets reached, %d seeds written to %s",
                 len(reached_addrs), len(seeds), output_dir)
+        return None

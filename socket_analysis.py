@@ -10,12 +10,18 @@ finds main-binary functions that call a socket read symbol,
 CFG call graph, and `write_socket_report` emits `socket_report.json`.
 '''
 
+from __future__ import annotations
+
 import json
 import warnings
 import weakref
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from tqdm import tqdm
+
+if TYPE_CHECKING:
+    import angr
 
 # Accepted values for the `type` and `mode` sub-keys
 _SOCKET_TYPES = ("tcp", "udp", "unix")
@@ -26,7 +32,7 @@ _DEFAULT_READ_SYMS = ("recv", "recvfrom", "recvmsg")
 _KNOWN_SUBKEYS = ("enabled", "type", "port", "read_size", "max_reads", "mode", "read_syms")
 
 
-def _is_int(value) -> bool:
+def _is_int(value: object) -> bool:
     '''
     True for real ints. bool is excluded even though it subclasses int, so
     that e.g. `port: true` is rejected.
@@ -49,7 +55,7 @@ class SocketConfig:
     read_syms: list[str] = field(default_factory=lambda: list(_DEFAULT_READ_SYMS))
 
     @classmethod
-    def from_config_dict(cls, value):
+    def from_config_dict(cls, value: object) -> SocketConfig | None:
         '''
         Normalizes the `socket` config value into a `SocketConfig`.
 
@@ -72,7 +78,8 @@ class SocketConfig:
 
         for key in value:
             if key not in _KNOWN_SUBKEYS:
-                warnings.warn(f"unknown socket config key '{key}' (ignored)")
+                warnings.warn(f"unknown socket config key '{key}' (ignored)",
+                              stacklevel=2)
 
         enabled = value.get("enabled", True)
         if not isinstance(enabled, bool):
@@ -141,7 +148,8 @@ class SocketEntryFunction:
     read_call_sites: list[str]
 
 
-def _is_target_function(func, project) -> bool:
+def _is_target_function(func: "angr.knowledge_plugins.functions.function.Function",
+                        project: "angr.Project") -> bool:
     '''
     Returns True if func is a function in the main binary that is a valid
     analysis target. Excludes simprocedures, PLT stubs, and library functions.
@@ -165,18 +173,19 @@ def _is_target_function(func, project) -> bool:
     return True
 
 
-def _main_binary_functions(project, cfg=None) -> list:
+def _main_binary_functions(project: "angr.Project",
+                           cfg: "angr.analyses.CFGFast | None" = None) -> list["angr.knowledge_plugins.functions.function.Function"]:
     '''
     Returns the list of main-binary target functions (function-level
     universe) for the socket reachability analysis, consistent with how
     `corpus_generator.find_function_offsets` computes its target universe.
     '''
     if cfg is None:
-        cfg = project.analyses.CFGFast()
+        cfg = project.analyses.CFGFast()  # type: ignore[operator]
         cfg.normalize()
 
-    functions = []
-    seen = set()
+    functions: list["angr.knowledge_plugins.functions.function.Function"] = []
+    seen: set[int] = set()
     for func in cfg.functions.values():
         if not _is_target_function(func, project):
             continue
@@ -186,7 +195,7 @@ def _main_binary_functions(project, cfg=None) -> list:
     return functions
 
 
-def _function_by_addr(cfg, addr) -> "object":
+def _function_by_addr(cfg: "angr.analyses.CFGFast", addr: int) -> "angr.knowledge_plugins.functions.function.Function | None":
     '''
     Returns the CFG function containing `addr` (the function whose entry
     address is <= addr and which owns the block at addr), or None.
@@ -203,7 +212,7 @@ def _function_by_addr(cfg, addr) -> "object":
     return None
 
 
-def _callee_name(cfg, callee_addr) -> "str | None":
+def _callee_name(cfg: "angr.analyses.CFGFast", callee_addr: int) -> "str | None":
     '''
     Resolves a call target address to a symbol name.
 
@@ -222,10 +231,10 @@ def _callee_name(cfg, callee_addr) -> "str | None":
 
 # Weak references to the one shared CFGFast per project, so the entry and
 # reachability analyses (and CorpusGenerator) reuse a single CFG computation.
-_CFG_CACHE: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
+_CFG_CACHE: weakref.WeakValueDictionary["angr.Project", "angr.analyses.CFGFast"] = weakref.WeakValueDictionary()
 
 
-def _cfg_for(project):
+def _cfg_for(project: "angr.Project") -> "angr.analyses.CFGFast":
     '''
     Returns the project's shared normalized CFGFast, building and caching one
     on first use so the entry and reachability analyses (and any other
@@ -234,13 +243,13 @@ def _cfg_for(project):
     cached = _CFG_CACHE.get(project)
     if cached is not None:
         return cached
-    new_cfg = project.analyses.CFGFast()
+    new_cfg = project.analyses.CFGFast()  # type: ignore[operator]
     new_cfg.normalize()
     _CFG_CACHE[project] = new_cfg
     return new_cfg
 
 
-def register_shared_cfg(project, cfg) -> None:
+def register_shared_cfg(project: "angr.Project", cfg: "angr.analyses.CFGFast") -> None:
     '''
     Registers a precomputed (normalized) CFGFast as the shared CFG for the
     project, so subsequent analyses reuse it instead of rebuilding one.
@@ -290,7 +299,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         is carried over by `SimState.copy()`.
         '''
 
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args: object, **kwargs: object) -> None:
             '''
             Initializes both the plugin and the list bases so the instance
             behaves as a plain empty list.
@@ -299,7 +308,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
             list.__init__(self)
 
         @angr.SimStatePlugin.memo
-        def copy(self, memo=None):
+        def copy(self, memo: dict | None = None) -> "_SocketReads":
             '''
             Returns a fresh `_SocketReads` with the same reads, so each
             copied state keeps exactly the reads it performed.
@@ -308,19 +317,21 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
             new.extend(self)
             return new
 
-        def merge(self, others, merge_conditions, common_ancestor=None):
+        def merge(self, others: list["angr.SimState"],
+                  merge_conditions: object,
+                  common_ancestor: "angr.SimState | None" = None) -> bool:
             '''
             Returns False: the read buffers are never merged across states.
             '''
             return False
 
-        def widen(self, others):
+        def widen(self, others: list["angr.SimState"]) -> bool:
             '''
             Returns False: the read buffers are never widened.
             '''
             return False
 
-    def _reads_of(state):
+    def _reads_of(state: "angr.SimState") -> "_SocketReads":
         '''
         Returns the state's `socket_reads` plugin, registering an empty
         `_SocketReads` on the state first if it has none yet.
@@ -331,7 +342,8 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
             state.register_plugin("socket_reads", reads)
         return reads
 
-    def _do_read(state, buf, count, fill=True):
+    def _do_read(state: "angr.SimState", buf: object, count: object,
+                 fill: bool = True) -> int:
         '''
         Models one socket read: produce a fresh symbolic buffer (or concrete
         zeros once max_reads is exceeded), record it in state.socket_reads,
@@ -358,7 +370,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         Hook for `recv`: models the read via `_do_read`.
         '''
 
-        def run(self, fd, buf, count, flags):
+        def run(self, fd: int, buf: object, count: object, flags: int) -> int:
             '''
             Performs one modeled socket read into `buf` and returns the
             byte count.
@@ -371,7 +383,8 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         address is ignored).
         '''
 
-        def run(self, fd, buf, count, flags, src_addr, addrlen):
+        def run(self, fd: int, buf: object, count: object, flags: int,
+                src_addr: object, addrlen: object) -> int:
             '''
             Performs one modeled socket read into `buf` and returns the
             byte count.
@@ -384,7 +397,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         the read via `_do_read`.
         '''
 
-        def run(self, fd, msg, flags):
+        def run(self, fd: int, msg: int, flags: int) -> int:
             '''
             Resolves the iovec from `msg` (best-effort, x86-64 offsets) and
             performs one modeled socket read; falls back to an unfilled read
@@ -412,7 +425,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         loop proceeds without a real network.
         '''
 
-        def run(self, sockfd, addr, addrlen):
+        def run(self, sockfd: int, addr: object, addrlen: object) -> int:
             '''
             Returns the fake client fd 3.
             '''
@@ -424,7 +437,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         reply paths do not dead-end.
         '''
 
-        def run(self, fd, src, length, flags):
+        def run(self, fd: int, src: object, length: object, flags: int) -> int:
             '''
             Returns the concretized send length.
             '''
@@ -436,7 +449,8 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
         reply paths do not dead-end.
         '''
 
-        def run(self, fd, src, length, flags, dest_addr, addrlen):
+        def run(self, fd: int, src: object, length: object, flags: int,
+                dest_addr: object, addrlen: object) -> int:
             '''
             Returns the concretized send length.
             '''
@@ -450,7 +464,7 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
 
     hooked: dict[str, int] = {}
 
-    def _resolve(name):
+    def _resolve(name: str) -> int | None:
         '''
         Resolves a symbol name to its rebased address in the binary, or
         `None` when the symbol is not present.
@@ -482,7 +496,9 @@ def install_socket_hooks(project, cfg) -> dict[str, int]:
     return hooked
 
 
-def find_socket_entry_functions(project, cfg, read_syms=None, show_progress=True):
+def find_socket_entry_functions(project: "angr.Project", cfg: SocketConfig,
+                                read_syms: list[str] | None = None,
+                                show_progress: bool = True) -> list[SocketEntryFunction]:
     '''
     Finds the main-binary functions that directly call a socket read symbol.
 
@@ -506,7 +522,7 @@ def find_socket_entry_functions(project, cfg, read_syms=None, show_progress=True
     main_funcs = _main_binary_functions(project, cfg_analysis)
 
     # Map each block address to the main-binary function that owns it
-    addr_to_func = {}
+    addr_to_func: dict[int, "angr.knowledge_plugins.functions.function.Function"] = {}
     for func in main_funcs:
         for block in func.blocks:
             addr_to_func[block.addr] = func
@@ -530,7 +546,7 @@ def find_socket_entry_functions(project, cfg, read_syms=None, show_progress=True
         if callee in read_sym_set:
             call_sites_by_func.setdefault(caller.addr, []).append(ins_addr)
 
-    entries = []
+    entries: list[SocketEntryFunction] = []
     for func in main_funcs:
         sites = call_sites_by_func.get(func.addr)
         if not sites:
@@ -545,7 +561,12 @@ def find_socket_entry_functions(project, cfg, read_syms=None, show_progress=True
     return entries
 
 
-def find_socket_reachable_functions(project, entry_funcs, cfg=None, show_progress=True):
+def find_socket_reachable_functions(
+        project: "angr.Project",
+        entry_funcs: list[SocketEntryFunction],
+        cfg: "SocketConfig | None" = None,
+        show_progress: bool = True,
+) -> tuple[list[FunctionRef], list[FunctionRef]]:
     '''
     Computes the set of main-binary functions reachable via the socket.
 
@@ -566,7 +587,7 @@ def find_socket_reachable_functions(project, entry_funcs, cfg=None, show_progres
 
     # Map every block address to the function that owns it (all functions,
     # including PLT stubs and library code, so call edges resolve fully).
-    block_to_func = {}
+    block_to_func: dict[int, "angr.knowledge_plugins.functions.function.Function"] = {}
     for func in cfg_analysis.functions.values():
         for block in func.blocks:
             block_to_func[block.addr] = func
@@ -588,20 +609,20 @@ def find_socket_reachable_functions(project, entry_funcs, cfg=None, show_progres
         func_call_graph.setdefault(caller.addr, set()).add(callee.addr)
 
     # BFS over the function call graph from all entry functions
-    entry_addrs = {int(e.addr, 16) for e in entry_funcs}
-    reachable_addrs = set(entry_addrs)
-    queue = list(entry_addrs)
+    entry_addrs: set[int] = {int(e.addr, 16) for e in entry_funcs}
+    reachable_addrs: set[int] = set(entry_addrs)
+    queue: list[int] = list(entry_addrs)
     while queue:
         addr = queue.pop()
-        for callee in func_call_graph.get(addr, ()):
-            if callee not in reachable_addrs:
-                reachable_addrs.add(callee)
-                queue.append(callee)
+        for callee_addr in func_call_graph.get(addr, ()):
+            if callee_addr not in reachable_addrs:
+                reachable_addrs.add(callee_addr)
+                queue.append(callee_addr)
 
     # Filter to main-binary target functions
     all_targets = _main_binary_functions(project, cfg_analysis)
-    reachable = []
-    not_reachable = []
+    reachable: list[FunctionRef] = []
+    not_reachable: list[FunctionRef] = []
     for func in all_targets:
         ref = FunctionRef(name=func.name, addr=hex(func.addr))
         if func.addr in reachable_addrs:
@@ -614,7 +635,11 @@ def find_socket_reachable_functions(project, entry_funcs, cfg=None, show_progres
     return reachable, not_reachable
 
 
-def write_socket_report(path, binary, cfg, entries, reachable, not_reachable, seeds=None):
+def write_socket_report(path: str, binary: str, cfg: SocketConfig,
+                        entries: list[SocketEntryFunction],
+                        reachable: list[FunctionRef],
+                        not_reachable: list[FunctionRef],
+                        seeds: list[dict[str, object]] | None = None) -> str:
     '''
     Writes `socket_report.json` (or the file at `path`) with the schema from
     the plan (section 2.4). `seeds` is only included when provided

@@ -12,11 +12,16 @@ The angr-dependent functions import angr lazily so this module stays
 importable without angr and the pure-Python config tests can run.
 '''
 
+from __future__ import annotations
+
 import json
 import warnings
 from collections import deque
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import angr
 
 # Reuse the shared-CFG cache and the main-binary target-function helpers from
 # the socket analysis so both analyses operate on the same CFG computation and
@@ -35,7 +40,7 @@ _SHARED_LIB_MODES = ("reachability", "symbolic")
 _KNOWN_SUBKEYS = ("enabled", "mode", "arg_size", "arg_count", "max_depth")
 
 
-def _is_int(value) -> bool:
+def _is_int(value: object) -> bool:
     '''
     True for real ints. bool is excluded even though it subclasses int, so
     that e.g. `arg_size: true` is rejected.
@@ -57,7 +62,7 @@ class SharedLibConfig:
     max_depth: int = -1
 
     @classmethod
-    def from_config_dict(cls, value):
+    def from_config_dict(cls, value: object) -> SharedLibConfig | None:
         '''
         Normalizes the `sharedlib` config value into a `SharedLibConfig`.
 
@@ -80,7 +85,8 @@ class SharedLibConfig:
 
         for key in value:
             if key not in _KNOWN_SUBKEYS:
-                warnings.warn(f"unknown sharedlib config key '{key}' (ignored)")
+                warnings.warn(f"unknown sharedlib config key '{key}' (ignored)",
+                              stacklevel=2)
 
         enabled = value.get("enabled", True)
         if not isinstance(enabled, bool):
@@ -122,10 +128,10 @@ class ExportFunction:
     '''
     name: str
     addr: str
-    ordinal: Optional[int] = None
+    ordinal: int | None = None
 
 
-def _export_candidates(main_obj) -> list[tuple[str, int, Optional[int]]]:
+def _export_candidates(main_obj: object) -> list[tuple[str, int, int | None]]:
     '''
     Collects candidate ``(name, addr, ordinal)`` export pairs from a cle
     backend object.
@@ -145,10 +151,10 @@ def _export_candidates(main_obj) -> list[tuple[str, int, Optional[int]]]:
     `angr`/`cle` objects are only touched here; this helper is called from
     angr-dependent functions so the module stays importable without angr.
     '''
-    candidates: list[tuple[str, int, Optional[int]]] = []
+    candidates: list[tuple[str, int, int | None]] = []
     seen: set[tuple[str, int]] = set()
 
-    def _add(name, addr, ordinal):
+    def _add(name: str, addr: object, ordinal: int | None) -> None:
         '''
         Adds a candidate export when it has a non-empty name and a positive
         integer address, skipping duplicates by ``(name, addr)``.
@@ -207,7 +213,7 @@ def _export_candidates(main_obj) -> list[tuple[str, int, Optional[int]]]:
     return candidates
 
 
-def _func_by_entry_addr(cfg, addr):
+def _func_by_entry_addr(cfg: "angr.analyses.CFGFast", addr: int) -> "angr.knowledge_plugins.functions.function.Function" | None:
     '''
     Returns the CFG function whose entry address is `addr`, or `None`. Tolerates
     angr versions where `functions.get_by_addr` raises `KeyError` for a missing
@@ -219,7 +225,8 @@ def _func_by_entry_addr(cfg, addr):
         return None
 
 
-def find_export_functions(project, cfg=None) -> list[ExportFunction]:
+def find_export_functions(project: "angr.Project",
+                          cfg: "angr.analyses.CFGFast | None" = None) -> list[ExportFunction]:
     '''
     Discovers the exported functions of a shared library (ELF `.so` or PE
     `.dll`).
@@ -258,7 +265,7 @@ def find_export_functions(project, cfg=None) -> list[ExportFunction]:
     return results
 
 
-def _build_func_call_graph(cfg) -> dict[int, set[int]]:
+def _build_func_call_graph(cfg: "angr.analyses.CFGFast") -> dict[int, set[int]]:
     '''
     Builds the function-level call graph once from the CFG: a mapping of
     caller function entry addr -> set of callee function entry addrs, using
@@ -272,7 +279,7 @@ def _build_func_call_graph(cfg) -> dict[int, set[int]]:
     '''
     # Map every block address to the function that owns it (all functions,
     # including PLT stubs and library code, so call edges resolve fully).
-    block_to_func = {}
+    block_to_func: dict[int, "angr.knowledge_plugins.functions.function.Function"] = {}
     for func in cfg.functions.values():
         for block in func.blocks:
             block_to_func[block.addr] = func
@@ -316,7 +323,12 @@ def _build_func_call_graph(cfg) -> dict[int, set[int]]:
     return func_call_graph
 
 
-def find_reachable_from_exports(project, export_funcs, cfg=None, max_depth=-1):
+def find_reachable_from_exports(
+        project: "angr.Project",
+        export_funcs: list[ExportFunction],
+        cfg: "angr.analyses.CFGFast | None" = None,
+        max_depth: int = -1,
+) -> tuple[dict[int, list[FunctionRef]], list[FunctionRef], list[FunctionRef]]:
     '''
     Computes the set of main-binary functions reachable from the exported
     functions, forward over the CFG call graph.
@@ -354,12 +366,12 @@ def find_reachable_from_exports(project, export_funcs, cfg=None, max_depth=-1):
             export_entry_addrs.append(addr)
 
     # Per-export BFS over the function call graph.
-    per_export: dict[int, list[FunctionRef]] = {}
+    per_export_addrs: dict[int, set[int]] = {}
     union_addrs: set[int] = set()
     for entry_addr in export_entry_addrs:
         visited: set[int] = set()
         depth: dict[int, int] = {entry_addr: 0}
-        queue = deque([entry_addr])
+        queue: deque[int] = deque([entry_addr])
         while queue:
             addr = queue.popleft()
             d = depth[addr]
@@ -373,13 +385,13 @@ def find_reachable_from_exports(project, export_funcs, cfg=None, max_depth=-1):
                 queue.append(callee)
         visited.add(entry_addr)
         union_addrs |= visited
-        per_export[entry_addr] = visited
+        per_export_addrs[entry_addr] = visited
 
     # Filter to main-binary target functions.
     all_targets = _main_binary_functions(project, cfg_analysis)
     target_by_addr = {f.addr: f for f in all_targets}
 
-    def _refs(addrs):
+    def _refs(addrs: set[int]) -> list[FunctionRef]:
         refs = [
             FunctionRef(name=target_by_addr[a].name, addr=hex(a))
             for a in addrs if a in target_by_addr
@@ -387,17 +399,20 @@ def find_reachable_from_exports(project, export_funcs, cfg=None, max_depth=-1):
         refs.sort(key=lambda r: int(r.addr, 16))
         return refs
 
-    per_export = {
+    per_export: dict[int, list[FunctionRef]] = {
         entry_addr: _refs(addrs)
-        for entry_addr, addrs in per_export.items()
+        for entry_addr, addrs in per_export_addrs.items()
     }
     reachable = _refs(union_addrs)
     not_reachable = _refs(set(target_by_addr) - union_addrs)
     return per_export, reachable, not_reachable
 
 
-def write_sharedlib_report(path, binary, cfg, exports, reachable, not_reachable,
-                           seeds=None):
+def write_sharedlib_report(path: str, binary: str, cfg: SharedLibConfig,
+                           exports: list[ExportFunction],
+                           reachable: list[FunctionRef],
+                           not_reachable: list[FunctionRef],
+                           seeds: list[dict[str, object]] | None = None) -> str:
     '''
     Writes `sharedlib_report.json` (or the file at `path`) with the schema
     from the plan. `seeds` is only included when provided (symbolic mode).
