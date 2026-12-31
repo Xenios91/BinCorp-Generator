@@ -1,0 +1,42 @@
+# Example configuration for the "complex paths" feature.
+#
+# This config targets the `complex_paths` test fixture, built from the committed
+# source `tests/fixtures/complex_paths.c` (from the project root):
+#   gcc -O0 -o tests/fixtures/complex_paths tests/fixtures/complex_paths.c
+#
+# Optimization MUST stay off (-O0) so the 12 leaf functions are not inlined into
+# main and remain distinct, individually-reachable targets.
+#
+# The fixture exercises a nested decision tree over THREE symbolic inputs:
+#   - argv[1][0]  -> seed byte 0  (first byte of the 1st CLI argument)
+#   - argv[2][0]  -> seed byte 4  (first byte of the 2nd CLI argument)
+#   - stdin[0]    -> seed byte 8  (first byte read from stdin)
+#
+# It has 12 leaf functions (leaf_nul, leaf_ax0, leaf_ax1, leaf_axd, leaf_ay,
+# leaf_ad, leaf_bx, leaf_bd, leaf_c0, leaf_c1, leaf_cd, leaf_default), each
+# reachable by a distinct combination of those three inputs. No leaf calls
+# another leaf, so all 12 are "leaf" targets and all are expected to be reached
+# in `discovery: function` mode.
+#
+# Run it from the project root with:
+#   python bincorp_generator.py --config example_complex_paths.yml --output-dir out
+#
+# Expected result: the coverage report shows all 12 leaves [REACHED], and one raw
+# seed_NNNN.bin is written per reached leaf plus a manifest.json.
+#
+# To adapt it to your own binary, point `binaryfile` at it and tune the
+# argument/discovery keys below.
+
+# --- Required keys ------------------------------------------------------------
+binaryfile: "tests/fixtures/complex_paths" #binary to analyze (path relative to the CWD; must exist; build it first, see the header)
+arg_count: 2 #number of CLI arguments; the fixture reads argv[1][0] and argv[2][0], so it needs exactly 2
+args_size: 4 #byte size of each CLI argument (in bytes; converted to bits internally)
+max_offsets: -1 #cap on the number of target offsets to explore; -1 (or 0) == unlimited (we want all 12 leaves explored)
+discovery: function #explore to every discovered function; each of the 12 leaves is a leaf target and is expected to be reached
+
+# --- Optional keys (general) ---------------------------------------------------
+stdin_size: 16 #byte size of the symbolic stdin buffer; the fixture reads up to 16 bytes and branches on stdin[0]
+load_libs: false #keep the analysis to the binary's own code (the fixture only calls read(), which angr models)
+timeout: 120 #wall-clock timeout in seconds for the symbolic exploration
+max_steps: 20000 #maximum number of state steps for the symbolic exploration
+output_dir: null #directory to write seeds and manifest into (null == <binary_name>_corpus next to the binary); pass --output-dir on the CLI to override

@@ -1,0 +1,43 @@
+# Example configuration for the "Shared objects/DLLs" (shared-library) analysis
+# feature. It targets the test fixture shared object `tests/fixtures/libtest.so`
+# (built from `tests/fixtures/libtest.c`), which exports five functions: `add`,
+# `classify`, `dispatch`, `uses_helper`, and `orphan` (plus a static
+# `internal_helper` reached via `uses_helper`).
+#
+# Run it from the project root with:
+#   python bincorp_generator.py --config example_sharedlib.yml --output-dir out
+#
+# To adapt it to your own .so/.dll, point `binaryfile` at your shared object
+# (a path relative to the working directory you run the tool from) and tune the
+# `sharedlib` sub-keys below. `socket` and `sharedlib` are mutually exclusive.
+
+# --- Required keys ------------------------------------------------------------
+binaryfile: "tests/fixtures/libtest.so" #shared object to analyze (path relative to the CWD; must exist)
+arg_count: 0 #number of program CLI arguments (0 in sharedlib mode: each exported function is its own entry point, so there are no program CLI args)
+args_size: 4 #byte size of each CLI argument (unused when arg_count is 0, but the key is required)
+max_offsets: -1 #cap on the number of target offsets to explore; -1 (or 0) == unlimited
+discovery: basic_block #'function' or 'basic_block' (or an array of integer offsets); 'basic_block' explores to every reachable basic block
+
+# --- Optional keys (general) ---------------------------------------------------
+stdin_size: 256 #byte size of the symbolic stdin buffer (default: 256; not consumed in sharedlib mode, which has no main/read())
+load_libs: false #load shared libraries (e.g. libc) so paths that call library functions do not dead-end (default: true); false keeps the analysis to the library's own code
+timeout: 120 #wall-clock timeout in seconds for the symbolic exploration (default: 300)
+max_steps: 20000 #maximum number of state steps for the symbolic exploration (default: 100000)
+output_dir: null #directory to write seeds and manifest into (null == <binary_name>_corpus next to the binary)
+
+# --- Shared-library analysis ----------------------------------------------------
+# Enable shared-library-based analysis (mutually exclusive with `socket`).
+# Accepts a boolean (the "sharedlib flag", e.g. `sharedlib: true`) or a mapping.
+# Every sub-key is optional; the defaults are shown in the comments.
+#   reachability mode: a fast, static call-graph pass that writes sharedlib_report.json
+#                      and a console report, and produces no concrete inputs.
+#   symbolic mode (default): angr exploration with one independent run per exported
+#                      function; additionally writes seed_NNNN.bin argument seeds and
+#                      manifest.json.
+# sharedlib: true
+sharedlib:
+  enabled: true          # enable/disable sharedlib mode (default: true when the key is a mapping)
+  mode: symbolic         # reachability | symbolic (default: symbolic)
+  arg_size: 4            # bytes of symbolic data per exported-function argument (default: 8)
+  arg_count: 1           # number of symbolic arguments, x86-64: rdi,rsi,rdx,rcx,r8,r9 (default: 6)
+  max_depth: -1          # call-graph BFS depth cap; -1 == unlimited (0 restricts reachability to the export itself; default: -1)

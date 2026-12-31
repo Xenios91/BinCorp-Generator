@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bincorp-generator"
+version = "0.2.0"
+description = "angr-based fuzzer corpus generator: produces raw binary seeds + manifest for reaching functions, basic blocks, or specific offsets, with socket, shared-library, and start→end address path analysis modes."
+readme = "README.md"
+requires-python = ">=3.13"
+license = "MIT"
+authors = [
+    { name = "Corey Hartman" },
+]
+keywords = ["angr", "fuzzing", "corpus", "binary-analysis"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "angr~=9.2",
+    "PyYAML>=6.0",
+    "tqdm>=4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.1",
+    "networkx>=3.0",
+]
+
+[project.scripts]
+bincorp-generator = "bincorp_generator:main"
+
+[project.urls]
+Homepage = "https://github.com/Xenios91/BinCorp-Generator"
+Repository = "https://github.com/Xenios91/BinCorp-Generator"
+"Issue Tracker" = "https://github.com/Xenios91/BinCorp-Generator/issues"
+
+[tool.setuptools]
+py-modules = ["bincorp_generator", "corpus_generator", "path_analysis", "sharedlib_analysis", "socket_analysis"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]

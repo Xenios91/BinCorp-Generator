@@ -1,5 +1,49 @@
-binaryfile: "a.out" #file name
-arg_count: 2 #number of CLI arguments
-args_size: 256 #byte size
-max_offsets: -1 #max number of offsets to search, set this to avoid resource exhaustion, -1 == unlimited
-discovery: function #an array of offets, 'function' or 'basic_block' is available, if the word function is used, the tool will return inputs to reach each function,  if basic block is set, the tool will return input to reach all basic blocks, and an array of offsets will only look for those defined instruction locations
+# Standard-mode example: argv + stdin corpus generation.
+#
+# This config targets the `branch_prog` fixture, built from the committed
+# source `tests/fixtures/branch_prog.c`, so it is runnable
+# as-is once the fixture is built (from the project root):
+#   gcc -O0 -o tests/fixtures/branch_prog tests/fixtures/branch_prog.c
+#
+# Run it with:
+#   python bincorp_generator.py --config example.yml --output-dir out
+#
+# To adapt it to your own binary, point `binaryfile` at it and tune the
+# argument/discovery keys below. `branch_prog` branches on argv[1][0]
+# ('a'/'b'/'c'/'d' select path_one..path_four) and consumes up to 16 bytes
+# from stdin, so the generated seeds exercise both the argv and stdin paths.
+binaryfile: "tests/fixtures/branch_prog" #file name of the binary to analyze (must exist)
+arg_count: 1 #number of CLI arguments
+args_size: 4 #byte size of each CLI argument (in bytes; converted to bits internally)
+max_offsets: -1 #cap on the number of target offsets to explore; -1 (or 0) == unlimited
+discovery: function #an array of offsets, 'function' or 'basic_block'. 'function' returns inputs to reach each function, 'basic_block' returns inputs to reach all basic blocks, and an array of offsets only looks for those defined instruction locations
+stdin_size: 16 #byte size of the symbolic stdin buffer
+load_libs: false #load shared libraries (e.g. libc) so paths that call library functions do not dead-end (default: true); false keeps the analysis to the binary's own code
+timeout: 120 #wall-clock timeout in seconds for the symbolic exploration
+max_steps: 20000 #maximum number of state steps for the symbolic exploration
+output_dir: null #directory to write seeds and manifest into (null == <binary_name>_corpus next to the binary)
+# Enable socket-based analysis. Accepts a boolean (the "socket flag") or a mapping:
+# socket: true
+# socket:
+#   enabled: true          # enable/disable socket mode (default: true when the key is a mapping)
+#   type: tcp              # tcp | udp | unix (default: tcp; informational + report only)
+#   port: 8080             # port the server listens on (default: 0; informational only, angr never binds a real port)
+#   read_size: 1024        # bytes of symbolic data per socket read (default: 1024)
+#   max_reads: 8           # reads modeled symbolically; later reads return concrete zeros (default: 8)
+#   mode: reachability     # reachability | symbolic (default: reachability)
+#   read_syms: [recv, recvfrom, recvmsg]  # symbols treated as "socket read" call sites (default: [recv, recvfrom, recvmsg])
+# Enable shared-library-based analysis (mutually exclusive with `socket`). Accepts a boolean (the "sharedlib flag") or a mapping:
+# sharedlib: true
+# sharedlib:
+#   enabled: true          # enable/disable sharedlib mode (default: true when the key is a mapping)
+#   mode: symbolic         # reachability | symbolic (default: symbolic)
+#   arg_size: 8            # bytes of symbolic data per exported-function argument (default: 8)
+#   arg_count: 6           # number of symbolic arguments, x86-64: rdi,rsi,rdx,rcx,r8,r9 (default: 6)
+#   max_depth: -1          # call-graph BFS depth cap; -1 == unlimited (0 restricts reachability to the export itself; default: -1)
+# Enable start → end address path generation (mutually exclusive with `socket` and `sharedlib`).
+# `start_addr` and `end_addr` are top-level keys and must be set together (hex 0x... or decimal).
+# When set, the tool generates the concrete input (seed bytes) that drives the program from the
+# start address to the end address, or reports "not possible" (exit code 3) when no path exists.
+# start_addr: 0x401156   # starting address (a basic-block start address in the CFG)
+# end_addr: 0x4011a8     # ending address (a basic-block start address in the CFG)
+# with_args: false       # seed the start state with symbolic arguments for a non-entry start (default: false)
